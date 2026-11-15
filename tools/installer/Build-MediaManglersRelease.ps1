@@ -51,6 +51,11 @@ $ProgressPreference = "SilentlyContinue"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).ProviderPath
 $buildRoot = Join-Path $repoRoot "AREA51\TEMP\installer-build"
 if ([string]::IsNullOrWhiteSpace($InnoSetupDir)) { $InnoSetupDir = Join-Path $buildRoot "tools\innosetup-7.1.1" }
+# Full paths from here on: Inno Setup reads a relative path against the script's own folder, not this one.
+function Get-FullPath([string]$Path) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
+$InnoSetupDir = Get-FullPath $InnoSetupDir
+if ($OutRoot) { $OutRoot = Get-FullPath $OutRoot }
+if ($FfmpegSourceParts) { $FfmpegSourceParts = Get-FullPath $FfmpegSourceParts }
 $buildPython = Join-Path $repoRoot "AREA51\TEMP\workbench-build\python-3.12.10-embed-amd64\python.exe"
 $releaseFiles = Join-Path $PSScriptRoot "release_files.py"
 $privacyCheck = Join-Path $repoRoot "tools\privacy\privacy_check.py"

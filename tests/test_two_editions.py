@@ -298,6 +298,12 @@ class BuildScriptTests(unittest.TestCase):
         self.assertIn('$setupBase = "MediaManglers-Setup-v$version-windows-x64$note"', BUILD)
         self.assertIn("publish_blockers", BUILD)
 
+    def test_every_folder_given_becomes_a_full_path_before_inno_setup_sees_it(self) -> None:
+        # ISCC reads a relative path against the script's own folder (tools\installer), not the build's.
+        self.assertIn("$OutRoot = Get-FullPath $OutRoot", BUILD)
+        self.assertIn("$InnoSetupDir = Get-FullPath $InnoSetupDir", BUILD)
+        self.assertLess(BUILD.index("$OutRoot = Get-FullPath $OutRoot"), BUILD.index('$out = Join-Path $OutRoot'))
+
     def test_temporary_files_stay_in_the_builds_own_folder(self) -> None:
         self.assertIn('$tmp = Join-Path $out "tmp"', BUILD)
         self.assertIn("$env:TMP = $tmp", BUILD)
