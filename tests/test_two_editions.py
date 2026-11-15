@@ -212,7 +212,13 @@ class InstallerScriptTests(unittest.TestCase):
         self.assertIn(r'"{autodesktop}\Video Mangler Workbench"', icons)
         self.assertNotIn("unchecked", _setup_section("Tasks"), "the desktop shortcut box is ticked by default")
         self.assertIn('#define TitleNote " - Test build - not for public release"', ISS)
-        self.assertIn("SetupWindowTitle=Setup - %1{#TitleNote}", ISS)
+        # Setup's title is "Setup - <AppVerName>" while the welcome page is off (Inno's WizardForm); the note is in
+        # AppVerName once, and added to the uninstaller's title, which uses the bare AppName.
+        setup = _directives()
+        self.assertEqual(setup["DisableWelcomePage"], "yes")
+        self.assertEqual(setup["AppVerName"], "Media Manglers {#AppVersion}{#TitleNote}")
+        self.assertNotIn("SetupWindowTitle=", ISS)
+        self.assertIn("UninstallAppFullTitle=%1 Uninstall{#TitleNote}", ISS)
 
     def test_signing_step_b_is_present_and_switched_off(self) -> None:
         self.assertIn("#ifndef Sign\n  #define Sign 0", ISS)

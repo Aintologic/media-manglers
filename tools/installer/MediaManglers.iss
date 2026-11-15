@@ -72,6 +72,7 @@ VersionInfoDescription=Media Manglers Setup{#TitleNote}
 PrivilegesRequired=lowest
 DefaultDirName={userpf}\Media Manglers
 DisableDirPage=yes
+DisableWelcomePage=yes
 UsePreviousAppDir=no
 AlwaysShowDirOnReadyPage=yes
 DisableProgramGroupPage=yes
@@ -103,7 +104,8 @@ SignedUninstaller=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-SetupWindowTitle=Setup - %1{#TitleNote}
+; Setup's title is "Setup - " and AppVerName (which carries the test-build note) while the welcome page is off; the
+; uninstaller's title is built from AppName alone, so the note is added to it here.
 UninstallAppFullTitle=%1 Uninstall{#TitleNote}
 SetupAppRunningError=Media Manglers is running.%n%nClose every Media Manglers window and let its jobs finish, then click OK to continue, or Cancel to stop Setup. Setup does not close it for you, and nothing has been changed yet.
 UninstallAppRunningError=Media Manglers is running.%n%nClose every Media Manglers window and let its jobs finish, then click OK to continue, or Cancel to stop. Nothing has been removed yet.
