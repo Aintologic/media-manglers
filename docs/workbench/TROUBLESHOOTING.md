@@ -72,7 +72,9 @@ software, change PATH, download a model, or open media.
 ### Media Manglers helpers
 
 Re-extract the complete application folder when the packaged helper or Python
-sidecar is missing. Do not copy one executable out by itself.
+sidecar is missing. Do not copy one executable out by itself. For the installed
+edition, run the same installer again: that repairs it, and your settings,
+library and downloads are kept.
 
 ### Windows PowerShell
 

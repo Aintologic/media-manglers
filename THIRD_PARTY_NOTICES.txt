@@ -146,6 +146,15 @@ Media Manglers' own tools, in the runtime folder of the packaged Workbench:
      download. Licence: MIT. Text: licenses\truststore-MIT.txt. Source:
      https://github.com/sethmlarson/truststore
 
+In the installer edition only:
+
+10. Inno Setup 7.1.1: the installer (Setup) and its uninstaller (unins000.exe
+    in the program folder) are built with Inno Setup, which is copyright (C)
+    1997-2026 Jordan Russell, portions copyright (C) 2000-2026 Martijn Laan,
+    https://jrsoftware.org/. Media Manglers was installed with Inno Setup.
+    - Licence: the Inno Setup License. Text: licenses\InnoSetup-LICENSE.txt.
+    - Source: https://github.com/jrsoftware/issrc (tag is-7_1_1).
+
 Downloaded on your PC, not shipped
 ----------------------------------
 

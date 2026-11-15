@@ -1,0 +1,29 @@
+{
+  "purpose": "Tools the release build runs on the build PC (never shipped as such), pinned by SHA-256. Build-MediaManglersRelease.ps1 refuses to compile unless every pinned file matches.",
+  "tools": {
+    "inno_setup": {
+      "name": "Inno Setup 7.1.1 (64-bit edition), used in its own portable mode",
+      "version": "7.1.1",
+      "installer": {
+        "file": "innosetup-7.1.1-x64.exe",
+        "url": "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",
+        "sha256": "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0",
+        "size": 14336568,
+        "signer": "Pyrsys B.V."
+      },
+      "how_to_obtain": "Run the pinned installer with /PORTABLE=1 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=<folder>, which unpacks the compiler into <folder> with no uninstaller, registry entries or shortcuts (Inno Setup's own portable mode). Do it on a throwaway PC or in Windows Sandbox, and pass <folder> to the build with -InnoSetupDir.",
+      "files_sha256": {
+        "ISCC.exe": "e0f9f1dc32032650c6629f6dee41eb6d20ba140e4e3c07c25d8a24f9ba781644",
+        "ISCmplr.dll": "7bf5943088e20ab95863a640d99c0234cf98e57850af82cdb465589f994d87de",
+        "ISPP.dll": "fef3c09323ffbcead73c306aa2626fc7dd1e316bf1a55d541d925286e5366015",
+        "Setup.e64": "db68b336a2fdebd91850880ab51d7dd3b7a2e9e161be19e8f568a6802ad43a73",
+        "SetupLdr.e64": "9d58cb13add71e36c2057ab49549c5d1ad5005495cac93d2eb951c5d3004c9da",
+        "islzma-x64.dll": "40ff69ac37464035cec3338637f360f035f69beff8263c47f5913cbac8813158",
+        "Default.isl": "f2bbf8236200fd41919ac9cfde05841066ae4194deb36d06dc9445fdef99883b",
+        "license.txt": "2e5346868c2a18434489824e11d65c3031620f792fefc415d05f19cd441abf5c"
+      },
+      "licence": "Inno Setup License (permissive; keep its copyright notices)",
+      "source": "https://github.com/jrsoftware/issrc/tree/is-7_1_1"
+    }
+  }
+}

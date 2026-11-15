@@ -21,7 +21,8 @@ Commands (run ``privacy_check.py <command> --help`` for options):
   range     every object in a revision range such as BASE..HEAD (GitHub Actions on pull requests)
   ci-push   every object a push to GitHub added (GitHub Actions on pushes)
   history   every object reachable from any ref (GitHub Actions on a schedule; publish)
-  paths     files, folders, archives and PyInstaller executables, byte by byte (a built package)
+  paths     files, folders, archives and PyInstaller executables, byte by byte (a built package);
+            --zip-contents reads archives through their unpacked members, not their compressed bytes
   publish   everything committed in this repository plus any --path; private rules required
 
 The history commands work on git's objects, not on diff text: every commit and tag is read in full
@@ -626,6 +627,33 @@ def pyinstaller_pieces(data: bytes) -> Optional[List[Tuple[str, bytes, bool]]]:
 PDF_STREAM = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.S)
 
 
+def zip_metadata(data: bytes, label: str) -> Optional[List[Tuple[str, bytes]]]:
+    """(where, bytes) for the parts of a ZIP file that unpacking its members does not cover: the archive comment and
+    each member's comment and extra field. None when the data is not a ZIP file that opens."""
+    if data[:4] != b"PK\x03\x04":
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            parts = [("archive comment", archive.comment or b"")]
+            for info in archive.infolist():
+                parts.append((f"{info.filename} (member comment)", info.comment or b""))
+                parts.append((f"{info.filename} (extra field)", info.extra or b""))
+            return [(where, blob) for where, blob in parts if blob]
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error):
+        raise Refused(f"{label} looks like a ZIP file but could not be opened; check it by hand") from None
+
+
+def pyinstaller_span(data: bytes) -> Optional[Tuple[int, int]]:
+    """Where a PyInstaller executable's archive lies in ``data`` (its start, and the end of its closing cookie)."""
+    pos = data.rfind(PYI_MAGIC)
+    if pos < 0:
+        return None
+    cookie = "!8sIIii64s"
+    _, pkg_len, _toc_off, _toc_len, _pyver, _pylib = struct.unpack_from(cookie, data, pos)
+    end = pos + struct.calcsize(cookie)
+    return end - pkg_len, end
+
+
 def inner_files(data: bytes, label: str) -> Optional[List[Tuple[str, bytes, bool]]]:
     """(name, bytes, is_code) for the files inside an archive or compressed stream; None if not one."""
     if data[:4] == b"PK\x03\x04":
@@ -671,10 +699,15 @@ def inner_files(data: bytes, label: str) -> Optional[List[Tuple[str, bytes, bool
 
 class Scanner:
     def __init__(self, private: Optional[PrivateConfig], allowlist: Sequence[Tuple[str, Tuple[str, ...]]],
-                 lfs_dir: Optional[Path] = None):
+                 lfs_dir: Optional[Path] = None, zip_contents: bool = False):
         self.private = private
         self.allowlist = list(allowlist)
         self.lfs_dir = lfs_dir
+        # "ZIP contents" mode, for built packages: a ZIP file's members are scanned after unpacking, with its comments
+        # and extra fields, and a PyInstaller executable's archive through its unpacked pieces and the bytes around
+        # it, but the raw compressed bytes themselves are not read as text. Compressed data is close to random, so
+        # a large package always holds some byte run that looks like a path or an address by chance.
+        self.zip_contents = zip_contents
         self.findings: List[Finding] = []
         self._seen: Set[Tuple[str, str]] = set()
 
@@ -774,14 +807,27 @@ class Scanner:
         if lfs is not None:
             self.scan_content(lfs, f"{label} (LFS content)", scope, path, depth, is_code)
         rules = self.rules_for(scope, path)
-        text, is_text = decode_blob(data)
+        raw = data
+        if self.zip_contents:
+            metadata = zip_metadata(data, label)
+            if metadata is not None:
+                raw = b""
+                for where, blob in metadata:
+                    self.scan_text(blob.decode("latin-1"), f"{label} ({where})", rules, scope,
+                                   extra=[binary_strings(blob)])
+            else:
+                span = pyinstaller_span(data) if PYI_MAGIC in data[-(1 << 20):] else None
+                if span is not None:
+                    # The program around the archive is read; the archive's compressed bytes are read unpacked.
+                    raw = data[:span[0]] + b"\x00" + data[span[1]:]
+        text, is_text = decode_blob(raw) if raw else ("", True)
         if is_text:
             self.scan_lines(text, label, rules, scope)
         else:
             code = is_code or path.endswith(".pyc")
             chunk = 1 << 20  # no line numbers in binary data; chunks keep memory bounded
-            for begin in range(0, len(data), chunk):
-                piece = data[max(0, begin - 256):begin + chunk]
+            for begin in range(0, len(raw), chunk):
+                piece = raw[max(0, begin - 256):begin + chunk]
                 extra = [binary_strings(piece)] + ([marshal_strings(piece)] if code else [])
                 self.scan_text(piece.decode("latin-1"), f"{label} (binary, near byte {begin})", rules, scope,
                                extra=extra)
@@ -1155,8 +1201,12 @@ def build_parser() -> argparse.ArgumentParser:
     paths.add_argument("targets", nargs="+")
     paths.add_argument("--scope", choices=(REPO, PACKAGE), default=PACKAGE,
                        help="package (default) skips rules that third-party binaries legitimately trip")
+    zip_help = ("ZIP contents mode: read each ZIP member unpacked (with the archive's comments and extra fields) and a "
+                "PyInstaller archive through its pieces, not their raw compressed bytes")
+    paths.add_argument("--zip-contents", action="store_true", help=zip_help)
     publish = sub.add_parser("publish", help="pre-publish: everything committed plus --path items, private required")
     publish.add_argument("--path", action="append", default=[], help="a built package folder or ZIP")
+    publish.add_argument("--zip-contents", action="store_true", help=zip_help)
     sub.add_parser("rules", help="list the rule ids (never prints private patterns)")
     return parser
 
@@ -1173,7 +1223,8 @@ def main(argv: Optional[Sequence[str]] = None, stdin_text: Optional[str] = None)
         root: Optional[Path] = None
         if command not in ("paths", "message", "rules"):
             root = repo_root(Path(args.repo))
-        scanner = Scanner(private, load_allowlist(), lfs_dir_for(root) if root is not None else None)
+        scanner = Scanner(private, load_allowlist(), lfs_dir_for(root) if root is not None else None,
+                          zip_contents=bool(getattr(args, "zip_contents", False)))
         if command == "rules":
             listed = set()
             for scope in (REPO, PACKAGE):
