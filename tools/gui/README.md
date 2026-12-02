@@ -116,7 +116,7 @@ Inno Setup is pinned in `tools\installer\build-tools.lock.json`: the installer's
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\installer\Build-MediaManglersRelease.ps1 -InnoSetupDir <folder> -ValidationLabel <label-with-no-spaces>
 ```
 
-A tree with changes is refused unless `-AllowDirty` is given. A build that is not for public release (a FFmpeg publish blocker in `components.lock.json`, a DIRTY tree, or a test build stamped with another version by `-TestVersion`) says "Test build - not for public release" in the installer's title and in both file names. The build publishes nothing; the release steps, the hand test and the pre-publish privacy check come after it.
+A tree with changes is refused unless `-AllowDirty` is given. A build that is not for public release (a FFmpeg publish blocker in `components.lock.json`, a DIRTY tree, a test build stamped with another version by `-TestVersion`, or a clean build marked for testing only by `-TestOnly`) says "Test build - not for public release" in the installer's title and in both file names. The build publishes nothing; the release steps, the hand test and the pre-publish privacy check come after it.
 
 ## What the package redistributes (138)
 

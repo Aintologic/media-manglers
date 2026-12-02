@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import sys
 
+from media_manglers.core import web_tools
+
 from .tool_sources import bundled_tools_dir, find_tool, found_by_text
 
 
@@ -66,6 +68,8 @@ class RuntimeResources:
     packaged: bool
     ytdlp_exe: str = ""
     dependencies: list[DependencyStatus] = field(default_factory=list)
+    # Wave I-C: the JavaScript runtime yt-dlp uses for YouTube (Deno), handed to it by the scripts.
+    deno_exe: str = ""
     preflight_complete: bool = False
     last_dependency_check: str = ""
     python_candidates: list[str] = field(default_factory=list)
@@ -140,12 +144,17 @@ def discover_runtime_resources(configured_paths: dict[str, object] | None = None
     python_exe = chosen_python or find_tool("python", bundled_dir=bundled_dir or None).path
     ffmpeg = find_tool("ffmpeg", chosen_ffmpeg, bundled_dir=bundled_dir or None)
     ffprobe = find_tool("ffprobe", chosen_ffprobe, beside=ffmpeg.path, bundled_dir=bundled_dir or None)
-    ytdlp = find_tool("ytdlp", str(configured_paths.get("dependency_ytdlp_path") or ""))
-    ffmpeg_exe, ffprobe_exe, ytdlp_exe = ffmpeg.path, ffprobe.path, ytdlp.path
+    # Wave I-C: yt-dlp and Deno, the path chosen, then the copy Media Manglers downloaded itself, then PATH.
+    downloaded_dir = web_tools.tools_folder()
+    chosen_ytdlp = str(configured_paths.get("dependency_ytdlp_path") or "")
+    chosen_deno = str(configured_paths.get("dependency_deno_path") or "")
+    ytdlp = find_tool("ytdlp", chosen_ytdlp, downloaded_dir=downloaded_dir)
+    deno = find_tool("deno", chosen_deno, downloaded_dir=downloaded_dir)
+    ffmpeg_exe, ffprobe_exe, ytdlp_exe, deno_exe = ffmpeg.path, ffprobe.path, ytdlp.path, deno.path
     app_root = script_path.parent if script_path else roots[0]
 
     def where(path: str, chosen: str = "") -> str:
-        return found_by_text(path, chosen=chosen, bundled_dir=bundled_dir or None)
+        return found_by_text(path, chosen=chosen, bundled_dir=bundled_dir or None, downloaded_dir=downloaded_dir)
 
     dependencies = [
         DependencyStatus(
@@ -214,9 +223,21 @@ def discover_runtime_resources(configured_paths: dict[str, object] | None = None
             required=False,
             key="ytdlp",
             purpose="Downloads supported web-video URLs before local review.",
-            action_label="Check" if ytdlp_exe else "Choose path",
-            action_kind="check" if ytdlp_exe else "choose_ytdlp",
-            found_by=where(ytdlp_exe, str(configured_paths.get("dependency_ytdlp_path") or "")),
+            action_label="Check" if ytdlp_exe else "Download",
+            action_kind="check" if ytdlp_exe else "download_tool",
+            found_by=where(ytdlp_exe, chosen_ytdlp),
+        ),
+        DependencyStatus(
+            "Deno (for YouTube)",
+            "not_checked" if deno_exe else "needs_setup",
+            deno_exe,
+            "Required only when Full Review downloads YouTube videos.",
+            required=False,
+            key="deno",
+            purpose="Lets yt-dlp answer YouTube's JavaScript checks, so YouTube videos download.",
+            action_label="Check" if deno_exe else "Download",
+            action_kind="check" if deno_exe else "download_tool",
+            found_by=where(deno_exe, chosen_deno),
         ),
         DependencyStatus(
             "Local Whisper, model, Torch, CUDA, and CPU fallback",
@@ -243,4 +264,5 @@ def discover_runtime_resources(configured_paths: dict[str, object] | None = None
         ytdlp_exe=ytdlp_exe,
         dependencies=dependencies,
         bundled_dir=bundled_dir,
+        deno_exe=deno_exe,
     )

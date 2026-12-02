@@ -304,6 +304,13 @@ class BuildScriptTests(unittest.TestCase):
         self.assertIn('$setupBase = "MediaManglers-Setup-v$version-windows-x64$note"', BUILD)
         self.assertIn("publish_blockers", BUILD)
 
+    def test_a_clean_build_can_be_marked_for_testing_only(self) -> None:
+        # With no FFmpeg publish blocker left, a CLEAN build at VERSION would otherwise look releasable.
+        # Not named -TestBuild: PowerShell names ignore case, so it would be the same variable as $testBuild below.
+        self.assertIn("[switch]$TestOnly", BUILD)
+        self.assertIn('if ($TestOnly) { $notForRelease += "Built for testing only (-TestOnly)." }', BUILD)
+        self.assertLess(BUILD.index("if ($TestOnly)"), BUILD.index("$testBuild = $notForRelease.Count -gt 0"))
+
     def test_every_folder_given_becomes_a_full_path_before_inno_setup_sees_it(self) -> None:
         # ISCC reads a relative path against the script's own folder (tools\installer), not the build's.
         self.assertIn("$OutRoot = Get-FullPath $OutRoot", BUILD)

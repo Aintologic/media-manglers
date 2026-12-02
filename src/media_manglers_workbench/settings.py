@@ -96,6 +96,7 @@ MACHINE_LOCAL_FIELD_SPECS = {
     "dependency_ffmpeg_path": MachineLocalFieldSpec("file"),
     "dependency_ffprobe_path": MachineLocalFieldSpec("file"),
     "dependency_ytdlp_path": MachineLocalFieldSpec("file"),
+    "dependency_deno_path": MachineLocalFieldSpec("file"),
     "evidence_transcription_glossary_path": MachineLocalFieldSpec("file"),
     "evidence_panel_role_map_path": MachineLocalFieldSpec("file"),
     "evidence_resume_root": MachineLocalFieldSpec("directory"),
@@ -264,6 +265,8 @@ def build_default_settings(repo_root: str = "") -> dict[str, Any]:
             "dependency_ffmpeg_path": "",
             "dependency_ffprobe_path": "",
             "dependency_ytdlp_path": "",
+            # Wave I-C: a Deno the operator chose for yt-dlp; empty means Media Manglers' own, then PATH.
+            "dependency_deno_path": "",
             # Installer plan, Stage 1: the one-time question about tool paths saved by an earlier version
             # that differ from the copies bundled with Media Manglers has been answered.
             "bundled_tools_question_answered": False,

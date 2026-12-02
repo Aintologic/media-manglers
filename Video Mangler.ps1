@@ -7,6 +7,8 @@ param(
     [string]$FFprobePath = "",
     [string]$PythonExe = "py",
     [string]$YtDlpPath = "yt-dlp",
+    # Wave I-C: the Deno yt-dlp uses for YouTube; empty means Media Manglers' own copy, then PATH.
+    [string]$DenoPath = "",
     [string]$WhisperModel = "base.en",
     [ValidateSet("Auto", "CPU", "GPU")]
     [string]$WhisperDevice = "Auto",
@@ -1885,10 +1887,14 @@ function Get-ToolSource {
                 @("LOCALAPPDATA", "Microsoft\WinGet\Links\ffprobe.exe"),
                 @("ProgramFiles", "WinGet\Links\ffprobe.exe"),
                 @("LOCALAPPDATA", "Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-*\bin\ffprobe.exe")) }
-        ytdlp   = @{ Name = "yt-dlp"; Page = "https://github.com/yt-dlp/yt-dlp#installation"; WingetId = "yt-dlp.yt-dlp"; Bundled = ""; Standard = @(
+        ytdlp   = @{ Name = "yt-dlp"; Page = "https://github.com/yt-dlp/yt-dlp#installation"; WingetId = "yt-dlp.yt-dlp"; Bundled = ""; Downloaded = "yt-dlp.exe"; Standard = @(
                 @("LOCALAPPDATA", "Microsoft\WinGet\Links\yt-dlp.exe"),
                 @("ProgramFiles", "WinGet\Links\yt-dlp.exe"),
                 @("LOCALAPPDATA", "Microsoft\WinGet\Packages\yt-dlp.yt-dlp_*\yt-dlp.exe")) }
+        deno    = @{ Name = "Deno"; Page = "https://docs.deno.com/runtime/getting_started/installation/"; WingetId = "DenoLand.Deno"; Bundled = ""; Downloaded = "deno.exe"; Standard = @(
+                @("LOCALAPPDATA", "Microsoft\WinGet\Links\deno.exe"),
+                @("ProgramFiles", "WinGet\Links\deno.exe"),
+                @("LOCALAPPDATA", "Microsoft\WinGet\Packages\DenoLand.Deno_*\deno.exe")) }
         python  = @{ Name = "Python"; Page = "https://www.python.org/downloads/windows/"; WingetId = "Python.Python.3.12"; Bundled = "python\python.exe"; Standard = @(
                 @("LOCALAPPDATA", "Programs\Python\Python3*\python.exe"),
                 @("LOCALAPPDATA", "Python\pythoncore-3*\python.exe"),
@@ -1919,6 +1925,70 @@ function Get-BundledToolPath {
     $candidate = Join-Path $root $source.Bundled
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         return (Resolve-Path -LiteralPath $candidate).ProviderPath
+    }
+    return ""
+}
+
+# Wave I-C: Media Manglers' own folder for the programs it downloads itself (yt-dlp and Deno). The add-ons path has one
+# source, media_manglers.core.user_folders (installer plan, Stage 1), so the helper is asked for it, once per run, and
+# only when a web address is reviewed. "" when the helper does not answer. Nothing here downloads anything.
+$script:DownloadedToolsRoot = $null
+function Get-DownloadedToolsRoot {
+    if ($null -ne $script:DownloadedToolsRoot) {
+        return $script:DownloadedToolsRoot
+    }
+    $script:DownloadedToolsRoot = ""
+    try {
+        $answer = Invoke-MediaManglersPythonCli -PythonCommand $PythonExe -Command "web-tools-folder" `
+            -StepName "Web-video tools folder" -TimeoutSeconds 120 -Payload @{}
+        if ($answer -and $answer.Result -and [bool]$answer.Result.ok) {
+            $script:DownloadedToolsRoot = [string]$answer.Result.data.folder
+        }
+    }
+    catch {
+        $script:DownloadedToolsRoot = ""
+    }
+    return $script:DownloadedToolsRoot
+}
+
+# Media Manglers' own downloaded copy of a tool, or "" when it downloads none or the copy is not there.
+function Get-DownloadedToolPath {
+    param([Parameter(Mandatory)] [string]$Key)
+
+    $source = Get-ToolSource -Key $Key
+    $root = Get-DownloadedToolsRoot
+    if (-not $source -or [string]::IsNullOrWhiteSpace([string]$source.Downloaded) -or [string]::IsNullOrWhiteSpace($root)) {
+        return ""
+    }
+    $candidate = Join-Path $root $source.Downloaded
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $candidate).ProviderPath
+    }
+    return ""
+}
+
+# Wave I-C: the Deno yt-dlp runs YouTube's JavaScript checks with: the path given, then Media Manglers' own copy, then
+# PATH, then Deno's own install folders; "" when there is none (yt-dlp then looks for one itself and says so).
+function Resolve-DenoPath {
+    param([string]$PreferredPath = "")
+
+    if (-not [string]::IsNullOrWhiteSpace($PreferredPath) -and (Test-Path -LiteralPath $PreferredPath -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $PreferredPath).ProviderPath
+    }
+    $own = Get-DownloadedToolPath -Key "deno"
+    if ($own) {
+        return $own
+    }
+    foreach ($commandName in @("deno.exe", "deno")) {
+        $command = Get-Command $commandName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command -and $command.Source) {
+            return $command.Source
+        }
+    }
+    foreach ($path in (Get-ToolStandardLocations -Key "deno")) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $path).ProviderPath
+        }
     }
     return ""
 }
@@ -2495,13 +2565,38 @@ function Invoke-MediaManglersPythonCli {
 function Resolve-YtDlpInvoker {
     param(
         [string]$PreferredCommand,
-        [string]$PythonCommand
+        [string]$PythonCommand,
+        [string]$DenoPath = ""
     )
 
     $executableCandidates = New-Object System.Collections.Generic.List[string]
 
-    if (-not [string]::IsNullOrWhiteSpace($PreferredCommand)) {
+    # Wave I-C: a path given (chosen in the Workbench, or the copy it found) comes first; a bare command name such as
+    # the default "yt-dlp" is looked up after Media Manglers' own downloaded copy, which comes before PATH.
+    $preferredIsPath = -not [string]::IsNullOrWhiteSpace($PreferredCommand) -and ($PreferredCommand.Contains("\") -or $PreferredCommand.Contains("/"))
+    if ($preferredIsPath) {
         $executableCandidates.Add($PreferredCommand)
+    }
+    # The helper is asked where Media Manglers' own copy is only when the path given is not there.
+    if (-not ($preferredIsPath -and (Test-Path -LiteralPath $PreferredCommand -PathType Leaf))) {
+        $ownYtDlp = Get-DownloadedToolPath -Key "ytdlp"
+        if ($ownYtDlp) {
+            $executableCandidates.Add($ownYtDlp)
+        }
+    }
+    if (-not $preferredIsPath -and -not [string]::IsNullOrWhiteSpace($PreferredCommand)) {
+        $executableCandidates.Add($PreferredCommand)
+    }
+
+    # Wave I-C: YouTube needs a JavaScript runtime; yt-dlp is pointed at the Deno found (yt-dlp's EJS wiki page:
+    # --js-runtimes deno:<path>), so it never depends on PATH.
+    $deno = Resolve-DenoPath -PreferredPath $DenoPath
+    $runtimeArguments = if ($deno) { @("--js-runtimes", ("deno:{0}" -f $deno)) } else { @() }
+    if ($deno) {
+        Write-Log ("yt-dlp will use Deno at {0} for YouTube's JavaScript checks." -f $deno)
+    }
+    else {
+        Write-Log "No Deno was found for yt-dlp; YouTube videos may not download. Choose Download on the Deno row in Settings > Dependencies." "WARN"
     }
 
     foreach ($commandName in @("yt-dlp", "yt-dlp.exe")) {
@@ -2536,7 +2631,7 @@ function Resolve-YtDlpInvoker {
             $resolved = Resolve-CommandOrPath -Value $candidate -ToolName "yt-dlp"
             return [PSCustomObject]@{
                 FilePath    = $resolved
-                Arguments   = @()
+                Arguments   = @($runtimeArguments)
                 DisplayName = $resolved
             }
         }
@@ -2563,13 +2658,13 @@ function Resolve-YtDlpInvoker {
         if ($moduleCheck.ExitCode -eq 0) {
             return [PSCustomObject]@{
                 FilePath    = $pythonCandidate
-                Arguments   = @("-m", "yt_dlp")
+                Arguments   = @("-m", "yt_dlp") + @($runtimeArguments)
                 DisplayName = "$pythonCandidate -m yt_dlp"
             }
         }
     }
 
-    throw "Remote video URLs require yt-dlp. Install it with 'winget install --id yt-dlp.yt-dlp -e' or 'py -m pip install -U yt-dlp' (official page: $((Get-ToolSource -Key 'ytdlp').Page))."
+    throw "Remote video URLs require yt-dlp. In the Workbench, open Settings > Dependencies and choose Download on the yt-dlp row; Media Manglers downloads it from its official release into its own tools folder (official page: $((Get-ToolSource -Key 'ytdlp').Page))."
 }
 
 function Test-IsYouTubeUrl {
@@ -20014,7 +20109,7 @@ if ($CodexEvidencePackage) {
 if ($remoteInputSources.Count -gt 0) {
     $scopeProbeInvoker = $null
     try {
-        $scopeProbeInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe
+        $scopeProbeInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe -DenoPath $DenoPath
     }
     catch {
         Write-Log ("Remote scope probe could not resolve yt-dlp: {0}" -f $_.Exception.Message) "WARN"
@@ -20051,7 +20146,7 @@ try {
             -DefaultYes $true
     }
 
-    $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe
+    $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe -DenoPath $DenoPath
     Write-Log "Downloading remote input with $($ytDlpInvoker.DisplayName)"
 
     $remoteSourceOrdinal = 0
@@ -20141,7 +20236,7 @@ else {
                     -Prompt ("If comments are available for a YouTube source, save them in the package too? (Y/n, auto-selects Y in {0}s):" -f $script:PromptTimeoutSeconds) `
                     -DefaultYes $true
             }
-            $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe
+            $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe -DenoPath $DenoPath
             Write-Log "Downloading remote input with $($ytDlpInvoker.DisplayName)"
 
             $downloadedInputPaths = @()

@@ -14,30 +14,29 @@
       "stdlib_left_out_why": "cgitb (a CGI error-page helper, deprecated and removed in Python 3.13) is never used, and its sample file:// address trips the package privacy check."
     },
     "ffmpeg": {
-      "name": "FFmpeg 8.1 from FFmpeg-Builds, win64 gpl-shared, the October 2026 month-end build",
-      "version": "n8.1.3-27-g8dca1586f4",
-      "release": "autobuild-2026-10-31-12-59",
-      "file": "ffmpeg-n8.1.3-27-g8dca1586f4-win64-gpl-shared-8.1.zip",
-      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n8.1.3-27-g8dca1586f4-win64-gpl-shared-8.1.zip",
-      "sha256": "3adc00b67118a8c4bdd6624a000e139df283b1eeb8b126fcec4849bd5b778dd4",
-      "size": 89702793,
+      "name": "FFmpeg 8.1 from FFmpeg-Builds, win64 gpl-shared, the November 2026 month-end build",
+      "version": "n8.1.3-1018-g945159fc5b",
+      "release": "autobuild-2026-11-30-12-45",
+      "file": "ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-shared-8.1.zip",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-shared-8.1.zip",
+      "sha256": "c857d67074b27ebbe31f22aaffea840dbf471d199c141b7fa89f1f18c28c4022",
+      "size": 90965317,
       "licence": "GPL-3.0-or-later (the build as a whole)",
       "source": "The complete Corresponding Source is built from the pin list in ffmpeg-source-pins.json (tools/installer/ffmpeg_source_bundle.py) and offered next to each release.",
       "bin_sha256": {
-        "avcodec-62.dll": "c55a2b35e683ae273d97f6ec46425784c923250a5467864b8e1118a9749c132e",
-        "avdevice-62.dll": "0752e6c6ff708929b869a5023efe0b5db595b1996839d92455c7924eda075c49",
-        "avfilter-11.dll": "cf51c15d1e9377d3ef707558cc3042b82c05dafc5d816129c4ed2f4f60592f88",
-        "avformat-62.dll": "479d4a929b3308e96fff0c14ca265f9d2551d0e268d0f9e228db3b078776096f",
-        "avutil-60.dll": "d8a20f5c11a4058dd2fb4c33bfdb39558470bb3ea8873b82ce958a3cfcdfe8f4",
-        "ffmpeg.exe": "43fa4e2d846b55f300cc808c05fb8d687c45112400923d3b0e983da5f8fc7126",
-        "ffprobe.exe": "021bfb7284fd931d3be1c86a19f154218d35b9f290edd3b03c1017d95308c339",
-        "swresample-6.dll": "b2792b333703ab74e73b7f5814a55f2419c40a0136f0a2e07d5f86d67e275371",
-        "swscale-9.dll": "0a4268a3c134b57f36a5965ff6cbf88c0128d3fdf5449fc8a4375ae3d89f310e"
+        "avcodec-62.dll": "d26b2633eba91d8f5dd5890c6a66943676402034fa5edfe017d7f4607221ee7c",
+        "avdevice-62.dll": "07e316f5438d49ee0495f9c958a2db309d01670c78a92e602c1552af51fb3c6d",
+        "avfilter-11.dll": "bcbbbdaefc73e419e06a4eda11deca17a96216b3e783542a5b6271b5b7726118",
+        "avformat-62.dll": "1a43216d243ce21e13a8a42c64d386ccfee7ccb58547d7c9e8c564ebbb175586",
+        "avutil-60.dll": "88358c1de854edb0435453eb8ebf68ad15df3f700f286f7bb4eb8907d337d0d2",
+        "ffmpeg.exe": "d5f4542faa85e6d7dc301a49e461b34c2dc189897b553c5bcd0c26a4bb54db5e",
+        "ffprobe.exe": "65c36401c1d478d362edd07375a52b330328555413b23673d23d7c241fafa042",
+        "swresample-6.dll": "e2b84ded405c1c04a33d4281db5d43cf62cba69fbef813bded49e36d5e06a960",
+        "swscale-9.dll": "37a511668c356357a1bf3a003100bdf37b8c4302fa55da4bfabbe09be2c4ae6a"
       },
       "left_out": ["ffplay.exe"],
-      "publish_blockers": [
-        "This build links libzvbi, whose src/packet-830.c and src/pdc.c are GPL-2.0-only, into avcodec-62.dll of a GPL-3.0-or-later build; the two cannot be combined. Upstream stopped building zvbi into GPL builds on 2026-11-07 (FFmpeg-Builds commit 162691525a439dbec17f5d01a8d241f134b7516d). Pin a later month-end build before any release."
-      ]
+      "zvbi": "Not in this build: FFmpeg-Builds made zvbi nonfree-only on 2026-11-07 (commit 162691525a439dbec17f5d01a8d241f134b7516d), and this build is configured with --disable-libzvbi. The October build it replaces linked GPL-2.0-only parts of libzvbi into a GPL-3.0-or-later build.",
+      "publish_blockers": []
     },
     "openai_whisper": {
       "name": "openai-whisper (source, built into a wheel by the build with no pip and no network)",

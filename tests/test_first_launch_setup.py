@@ -34,7 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
-from media_manglers.core import downloads, private_runtime, safe_write, speech_setup, user_folders, whisper_models  # noqa: E402
+from media_manglers.core import downloads, private_runtime, safe_write, speech_setup, user_folders, web_tools, whisper_models  # noqa: E402,E501
 from media_manglers.core.whisper_models import MISSING, VALID  # noqa: E402
 from media_manglers_workbench import dependencies  # noqa: E402
 from media_manglers_workbench.resources import DependencyStatus, RuntimeResources  # noqa: E402
@@ -705,6 +705,8 @@ class QuestionTests(SetupCase):
             start_speech_setup=mock.Mock(return_value=True))
         fake._dependency_by_key = lambda key: next((item for item in rows if item.key == key), None)
         fake.private_python = types.MethodType(WorkbenchWindow.private_python, fake)
+        fake.missing_web_tools = types.MethodType(WorkbenchWindow.missing_web_tools, fake)
+        fake.start_web_tools_download = mock.Mock(return_value=True)
         fake.speech_setup_needs = types.MethodType(WorkbenchWindow.speech_setup_needs, fake)
         fake.speech_setup_question = WorkbenchWindow.speech_setup_question
         answer = attributes.pop("answer", True)
@@ -714,17 +716,24 @@ class QuestionTests(SetupCase):
         fake.offer = types.MethodType(WorkbenchWindow.offer_speech_setup, fake)
         return fake
 
-    def _rows(self, *, libraries: bool = True, voice: str = MISSING) -> list[DependencyStatus]:
-        return [DependencyStatus("Speech recognition", "needs_setup" if libraries else "ready", key=dependencies.SPEECH_ROW),
+    def _rows(self, *, libraries: bool = True, voice: str = MISSING, web: tuple[str, ...] = ()) -> list[DependencyStatus]:
+        rows = [DependencyStatus("Speech recognition", "needs_setup" if libraries else "ready", key=dependencies.SPEECH_ROW),
                 DependencyStatus("Whisper model: base.en", "ready" if voice == VALID else "needs_setup",
                                  key="whisper_model_voice", model="base.en", model_state=voice)]
+        for key in ("ytdlp", "deno"):
+            missing = key in web
+            rows.append(DependencyStatus(web_tools.TOOLS[key].name, "needs_setup" if missing else "ready", key=key,
+                                         required=False, action_label="Download" if missing else "Choose path",
+                                         action_kind="download_tool" if missing else f"choose_{key}"))
+        return rows
 
     def test_the_question_names_the_size_and_where_the_files_go(self) -> None:
         window = self._window(self._rows())
         needs = window.speech_setup_needs()
         lock = speech_setup.read_lock(self.app)
         self.assertEqual(needs, {"libraries": True, "repair": False, "yours": False, "models": ["base.en"],
-                                 "bytes": lock.total_bytes + speech_setup.VOICE_MODEL_BYTES})
+                                 "bytes": lock.total_bytes + speech_setup.VOICE_MODEL_BYTES, "web": [],
+                                 "web_bytes": 0})
         from media_manglers_workbench.app import WorkbenchWindow
 
         real = {**needs, "bytes": 196_521_225 + speech_setup.VOICE_MODEL_BYTES}
@@ -735,9 +744,40 @@ class QuestionTests(SetupCase):
     def test_download_starts_the_setup_once(self) -> None:
         window = self._window(self._rows())
         self.assertTrue(window.offer(first_launch=True))
-        window.start_speech_setup.assert_called_once_with(libraries=True, models=["base.en"], repair=False, yours=False)
+        window.start_speech_setup.assert_called_once_with(libraries=True, models=["base.en"], repair=False, yours=False,
+                                                          web=[])
         self.assertFalse(window.offer(first_launch=True), "asked once per launch")
         self.assertEqual(len(window.asked), 1)
+
+    def test_missing_web_video_tools_join_the_same_one_question(self) -> None:
+        # Wave I-C: yt-dlp and Deno are part of the first-launch question, never a second one.
+        window = self._window(self._rows(web=("ytdlp", "deno")))
+        needs = window.speech_setup_needs()
+        self.assertEqual(needs["web"], ["ytdlp", "deno"])
+        self.assertEqual(needs["web_bytes"], web_tools.estimate_bytes(["ytdlp", "deno"]))
+        self.assertTrue(window.offer(first_launch=True))
+        self.assertEqual(len(window.asked), 1, "one question")
+        text = window.asked[0]
+        self.assertIn("speech-recognition files", text)
+        self.assertIn("yt-dlp and Deno (about 67 MB from their official GitHub releases)", text)
+        self.assertIn("not on PATH", text)
+        window.start_speech_setup.assert_called_once_with(libraries=True, models=["base.en"], repair=False, yours=False,
+                                                          web=["ytdlp", "deno"])
+        window.start_web_tools_download.assert_not_called()
+
+    def test_only_web_video_tools_missing_asks_about_them_alone_and_downloads_only_them(self) -> None:
+        window = self._window(self._rows(libraries=False, voice=VALID, web=("deno",)))
+        self.assertTrue(window.offer(first_launch=True))
+        self.assertEqual(len(window.asked), 1)
+        self.assertTrue(window.asked[0].startswith("Media Manglers needs Deno (about 43 MB from its official GitHub "
+                                                   "release)"), window.asked[0])
+        self.assertNotIn("speech", window.asked[0])
+        window.start_web_tools_download.assert_called_once_with(["deno"])
+        window.start_speech_setup.assert_not_called()
+
+    def test_a_web_tool_the_user_chose_or_already_has_is_never_offered(self) -> None:
+        rows = self._rows(libraries=False, voice=VALID)
+        self.assertIsNone(self._window(rows).speech_setup_needs())
 
     def test_not_now_is_remembered_and_the_row_still_offers_set_up(self) -> None:
         window = self._window(self._rows(), answer=False)
@@ -760,7 +800,7 @@ class QuestionTests(SetupCase):
         rows[0] = DependencyStatus("Speech recognition", "ready", key=dependencies.SPEECH_ROW, found_by=FOUND_ON_PC)
         needs = self._window(rows).speech_setup_needs()
         self.assertEqual(needs, {"libraries": False, "repair": False, "yours": True, "models": ["base.en"],
-                                 "bytes": speech_setup.VOICE_MODEL_BYTES})
+                                 "bytes": speech_setup.VOICE_MODEL_BYTES, "web": [], "web_bytes": 0})
         from media_manglers_workbench.app import WorkbenchWindow
 
         text = WorkbenchWindow.speech_setup_question(needs)
@@ -804,7 +844,8 @@ class QuestionTests(SetupCase):
 
         self.assertIn("again", WorkbenchWindow.speech_setup_question(needs))
         window.offer()
-        window.start_speech_setup.assert_called_once_with(libraries=True, models=["base.en"], repair=True, yours=False)
+        window.start_speech_setup.assert_called_once_with(libraries=True, models=["base.en"], repair=True, yours=False,
+                                                          web=[])
 
     def test_not_now_is_the_default_answer(self) -> None:
         from PySide6.QtWidgets import QApplication, QMessageBox

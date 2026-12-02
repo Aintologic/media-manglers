@@ -37,6 +37,18 @@ from tests.test_workbench_dependencies import FakeDependencyRunner, _payload  # 
 KEYS = ("dependency_python_path", "dependency_ffmpeg_path", "dependency_ffprobe_path", "dependency_ytdlp_path")
 
 
+def _contrast(first: str, second: str) -> float:
+    """WCAG contrast ratio of two #RRGGBB colours."""
+
+    def luminance(colour: str) -> float:
+        channels = [int(colour[index:index + 2], 16) / 255 for index in (1, 3, 5)]
+        linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    light, dark = sorted((luminance(first), luminance(second)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
 class MissingToolsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -67,7 +79,7 @@ class MissingToolsTests(unittest.TestCase):
         path.write_bytes(b"test executable")
         return str(path.resolve())
 
-    def _window(self, saved: dict[str, str] | None = None) -> WorkbenchWindow:
+    def _window(self, saved: dict[str, str] | None = None, *, web_tools: bool = True) -> WorkbenchWindow:
         settings = {"log_folder": str(self.root / "logs"), "temp_folder": str(self.root / "temp")}
         settings.update(saved or {})
         self.settings_path = self.root / "settings.json"
@@ -86,6 +98,10 @@ class MissingToolsTests(unittest.TestCase):
             ffprobe_exe=str(self.root / "missing" / "ffprobe.exe"),
             packaged=False,
             dependencies=[DependencyStatus("test backend", "ready")],
+            # Wave I-C: the web-video tools are on this PC unless a test says otherwise (they are optional, and
+            # their absence has a bar of its own).
+            ytdlp_exe=self._exe("yt-dlp.exe") if web_tools else "",
+            deno_exe=self._exe("deno.exe") if web_tools else "",
         )
         self.window = WorkbenchWindow(
             settings_path=self.settings_path,
@@ -290,6 +306,55 @@ class MissingToolsTests(unittest.TestCase):
         row = self._row(window, "vlc")
         self.assertIsNone(table.cellWidget(row, 4), "a row with nothing to do keeps no old buttons")
         self.assertEqual(table.item(row, 4).text(), "—")
+
+    def test_a_missing_required_tool_is_said_on_strong_red_with_white_text(self) -> None:
+        # Wave I-C: impossible to miss, in both themes; the colours come from the theme's tokens.
+        from media_manglers_workbench import theme
+
+        window = self._window()
+        self._check(window, self._exe("python.exe"))
+        notice = window.missing_tools_notice
+        self.assertTrue(notice.isVisible())
+        self.assertEqual(notice.property("severity"), "required")
+        for name in ("dark", "light"):
+            tokens = theme.LIGHT_TOKENS if name == "light" else theme.DARK_TOKENS
+            self.assertEqual((tokens["failed_strong"], tokens["on_failed_strong"]), ("#B4413C", "#FFFFFF"))
+            sheet = theme.build_stylesheet(name)
+            self.assertIn('QFrame#missingToolsNotice[severity="required"] { border-bottom: 1px solid #B4413C; '
+                          'background: #B4413C; }', sheet)
+            self.assertIn('QFrame#missingToolsNotice[severity="required"] QLabel { color: #FFFFFF;', sheet)
+            self.assertIn('QFrame#missingToolsNotice[severity="required"] QPushButton { background: transparent; '
+                          'border: 1px solid #FFFFFF; color: #FFFFFF;', sheet)
+        self.assertGreaterEqual(_contrast("#FFFFFF", "#B4413C"), 5.5)
+        # What is drawn: the bar's own background is the strong red and its text is white.
+        image = notice.grab().toImage()
+        self.assertEqual(image.pixelColor(2, 2).name().upper(), "#B4413C")
+        self.assertEqual(notice.message.palette().color(notice.message.foregroundRole()).name().upper(), "#FFFFFF")
+
+    def test_only_optional_web_tools_missing_keeps_the_amber_bar_and_downloads_them_itself(self) -> None:
+        python = self._exe("python.exe")
+        window = self._window({"dependency_ffmpeg_path": self._exe("ffmpeg.exe"),
+                               "dependency_ffprobe_path": self._exe("ffprobe.exe")}, web_tools=False)
+        with patch.object(window, "start_web_tools_download", return_value=True) as download:
+            self._check(window, python)
+            notice = window.missing_tools_notice
+            self.assertTrue(notice.isVisible())
+            self.assertEqual(notice.property("severity"), "optional")
+            self.assertIn("Not set up yet: yt-dlp and Deno (for YouTube).", notice.message.text())
+            self.assertEqual(notice.download_buttons["deno"].text(), "Download Deno (for YouTube)")
+            image = notice.grab().toImage()
+            self.assertEqual(image.pixelColor(2, 2).name().upper(), "#2A2113", "the dark theme's amber")
+            self._click(notice.download_buttons["deno"])
+            download.assert_called_once_with(["deno"])
+        self.assertEqual(self.opened, [], "Media Manglers downloads it itself; no page is opened")
+
+    def test_after_not_now_optional_tools_are_not_brought_up_at_start_up(self) -> None:
+        python = self._exe("python.exe")
+        window = self._window({"dependency_ffmpeg_path": self._exe("ffmpeg.exe"),
+                               "dependency_ffprobe_path": self._exe("ffprobe.exe"),
+                               "speech_setup_declined": True}, web_tools=False)
+        self._check(window, python)
+        self.assertFalse(window.missing_tools_notice.isVisible())
 
     def test_found_paths_are_not_saved_as_chosen(self) -> None:
         window = self._window({"dependency_ffmpeg_path": self._exe("ffmpeg.exe"),

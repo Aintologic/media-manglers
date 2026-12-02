@@ -28,8 +28,9 @@
     10  LAST: SHA256SUMS.txt from upload\, every file read again and confirmed.
     11  Prints the version, commit, CLEAN or DIRTY, and the SHA-256 and size of both editions and of the program.
 
-    A build that is not for public release (a FFmpeg publish blocker in components.lock.json, a DIRTY tree or a
-    -TestVersion) says "Test build - not for public release" in the installer's title and in both file names.
+    A build that is not for public release (a FFmpeg publish blocker in components.lock.json, a DIRTY tree, a
+    -TestVersion, or -TestOnly for a clean build meant only for testing) says "Test build - not for public release"
+    in the installer's title and in both file names.
     Nothing here publishes anything.
 #>
 [CmdletBinding()]
@@ -37,6 +38,7 @@ param(
     [string]$InnoSetupDir = "",
     [string]$ValidationLabel = "release-build",
     [string]$TestVersion = "",
+    [switch]$TestOnly,
     [switch]$SkipWorkbenchBuild,
     [switch]$AllowDirty,
     [string]$FfmpegSourceParts = "",
@@ -103,6 +105,7 @@ $notForRelease = @()
 $notForRelease += @($components.ffmpeg.publish_blockers | Where-Object { $_ })
 if ($dirty) { $notForRelease += "The tree is DIRTY." }
 if ($TestVersion) { $notForRelease += "A test build stamped as v$version (VERSION says $semantic)." }
+if ($TestOnly) { $notForRelease += "Built for testing only (-TestOnly)." }
 $testBuild = $notForRelease.Count -gt 0
 $note = if ($testBuild) { "-Test-build-not-for-public-release" } else { "" }
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"

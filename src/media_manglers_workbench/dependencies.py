@@ -14,12 +14,13 @@ import threading
 import time
 from typing import Callable, Iterable
 
-from media_manglers.core import speech_setup
+from media_manglers.core import speech_setup, web_tools
 from media_manglers.core.user_folders import addons_root
 
 from .play_targets import find_vlc
 from .resources import DependencyStatus, RuntimeResources
-from .tool_sources import FOUND_BUNDLED, FOUND_DOWNLOADED, FOUND_ON_PC, TOOL_SOURCES, bundled_tool, found_by_text, standard_locations
+from .tool_sources import (FOUND_BUNDLED, FOUND_CHOSEN, FOUND_DOWNLOADED, FOUND_ON_PC, TOOL_SOURCES, bundled_tool,
+                           found_by_text, needs_download, standard_locations)
 
 
 CommandRunner = Callable[[list[str], int, dict[str, str] | None], subprocess.CompletedProcess[str]]
@@ -50,6 +51,7 @@ class DependencyPreflightResult:
     python_candidates: list[str]
     checked_at: str
     ytdlp_exe: str = ""
+    deno_exe: str = ""
 
 
 class DependencyCheckStopped(Exception):
@@ -632,6 +634,132 @@ def _dependency(
     )
 
 
+# Wave I-C: the buttons each row offers. A row that needs setup always offers a way to fix it (Download, Update, Set
+# up, Repair, Approve download) or an Install guide; Choose path is never the only one.
+CHOOSE_KINDS = {"python": "choose_python", "ffmpeg": "choose_ffmpeg", "ffprobe": "choose_ffprobe",
+                "ytdlp": "choose_ytdlp", "deno": "choose_deno"}
+# Fixes Media Manglers carries out itself (or, for Repair, explains for its own program folder).
+FIX_KINDS = frozenset({"download_tool", "repair_app", "speech_setup"})
+OPEN_PAGE = "open_page"
+FIX_LABELS = frozenset({"Download", "Update", "Set up", "Repair", "Approve download", "Install guide", "Update guide"})
+
+
+def row_buttons(dependency: DependencyStatus) -> list[tuple[str, str]]:
+    """(label, kind) for each button in the row's Action cell, in order, the way out first:
+
+    - a fix Media Manglers makes itself (Download, Update, Set up, Repair), then Choose path beside it (a path you
+      choose still wins);
+    - a tool you get yourself that is missing or out of date: its official page (Download), then the row's own action
+      (Choose path, or an Update guide);
+    - otherwise the row's own action alone (Check, Approve download, Install guide, Learn more, or Choose path on a
+      row that is ready)."""
+
+    own = (dependency.action_label, dependency.action_kind) if dependency.action_label and dependency.action_kind \
+        else None
+    choose = CHOOSE_KINDS.get(dependency.key, "")
+    if own is not None and own[1] in FIX_KINDS:
+        return [own, ("Choose path", choose)] if choose else [own]
+    page = ("Download", OPEN_PAGE) if needs_download(dependency) else None
+    if page is not None and own is not None and own[1].startswith("choose_"):
+        return [page, own]
+    return [button for button in (own, page) if button is not None]
+
+
+DOWNLOAD_TOOL = {"action_label": "Download", "action_kind": "download_tool"}
+UPDATE_TOOL = {"action_label": "Update", "action_kind": "download_tool"}
+UPDATE_GUIDE = {"action_label": "Update guide", "action_kind": "install_guide"}
+REPAIR_APP = {"action_label": "Repair", "action_kind": "repair_app"}
+
+
+def _tool_missing_text(key: str) -> str:
+    tool = web_tools.TOOLS[key]
+    use = ("download web videos for a review" if key == "ytdlp"
+           else "let yt-dlp answer YouTube's JavaScript checks, which YouTube videos need")
+    return (f"{tool.name} is not on this PC yet; it is needed to {use}. Choose Download: Media Manglers downloads it "
+            f"from its official GitHub release (about {tool.estimate_bytes / 1_000_000:,.0f} MB) into its own tools "
+            "folder in your user profile, checks it against the checksum its publisher published, and changes "
+            "nothing else on this PC.")
+
+
+def _update_text(key: str, why: str, found_by: str) -> str:
+    tool = web_tools.TOOLS[key]
+    if found_by == FOUND_CHOSEN:
+        return (f"{why} It is the copy you chose, so Media Manglers does not change it: update it yourself, or clear "
+                f"your chosen path (Choose path) to let Media Manglers download and keep its own copy.")
+    kept = (" The copy already on this PC is left as it is and is no longer used." if found_by == FOUND_ON_PC else "")
+    return (f"{why} Choose Update: Media Manglers downloads the newest {tool.name} from its official GitHub release "
+            f"into its own tools folder, checks it against its published checksum, and keeps the copy you have until "
+            f"the new one is checked and in place.{kept}")
+
+
+def _parse_checked(timestamp: str) -> datetime:
+    checked = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    return checked if checked.tzinfo is not None else checked.replace(tzinfo=timezone.utc)
+
+
+def web_tool_rows(resources: RuntimeResources, *, configured_ytdlp: str, configured_deno: str, runner: CommandRunner,
+                  timestamp: str, bundled_dir: str = "") -> list[DependencyStatus]:
+    """The yt-dlp and Deno rows (Wave I-C). Each tool is looked for in the path you chose, then in Media Manglers' own
+    tools folder, then on PATH; missing, it offers Download, and too old, Update (Media Manglers' own copy), both done
+    by the app itself after the click."""
+
+    downloaded_dir = web_tools.tools_folder()
+
+    def where(path: str, chosen: str) -> str:
+        return found_by_text(path, chosen=chosen, bundled_dir=bundled_dir or None, downloaded_dir=downloaded_dir)
+
+    rows: list[DependencyStatus] = []
+    ytdlp, ytdlp_note = _chosen_or_found(configured_ytdlp, resources.ytdlp_exe)
+    ok, version, error = _tool_version(ytdlp, ["--version"], runner)
+    found_by = where(ytdlp, configured_ytdlp) if ok else ""
+    if not ok:
+        status, actions = "needs_setup", DOWNLOAD_TOOL
+        detail = (f"{error} " if ytdlp and error else "") + _tool_missing_text("ytdlp")
+    else:
+        status, actions = "ready", {"action_label": "Choose path", "action_kind": "choose_ytdlp"}
+        detail = "yt-dlp started successfully and can be used for web-video reviews."
+        released = web_tools.ytdlp_release_date(version)
+        if released is not None:
+            age_days = max(0, (_parse_checked(timestamp) - released).days)
+            if age_days > web_tools.YTDLP_STALE_DAYS:
+                status = "update_recommended"
+                actions = UPDATE_GUIDE if found_by == FOUND_CHOSEN else UPDATE_TOOL
+                detail = _update_text("ytdlp", f"This yt-dlp is {age_days} days old, and websites change often, so "
+                                               "an older one may no longer download from them.", found_by)
+    rows.append(_dependency("ytdlp", "yt-dlp", "Downloads supported web-video URLs before local review.", status,
+                            path=ytdlp, version=version if ok else "", detail=ytdlp_note + detail, required=False,
+                            checked_at=timestamp, found_by=found_by, **actions))
+
+    deno, deno_note = _chosen_or_found(configured_deno, resources.deno_exe)
+    ok, first_line, error = _tool_version(deno, ["--version"], runner)
+    parsed = web_tools.deno_version(first_line) if ok else None
+    found_by = where(deno, configured_deno) if ok else ""
+    if not ok:
+        status, actions = "needs_setup", DOWNLOAD_TOOL
+        detail = (f"{error} " if deno and error else "") + _tool_missing_text("deno")
+    elif parsed is not None and parsed < web_tools.DENO_MINIMUM:
+        status = "update_recommended"
+        actions = UPDATE_GUIDE if found_by == FOUND_CHOSEN else UPDATE_TOOL
+        minimum = ".".join(str(part) for part in web_tools.DENO_MINIMUM)
+        detail = _update_text("deno", f"This Deno is older than {minimum}, the oldest yt-dlp can use for YouTube.",
+                              found_by)
+    else:
+        status, actions = "ready", {"action_label": "Choose path", "action_kind": "choose_deno"}
+        detail = "Deno started successfully; yt-dlp is pointed at it for YouTube videos."
+    rows.append(_dependency("deno", "Deno (for YouTube)",
+                            "Lets yt-dlp answer YouTube's JavaScript checks, so YouTube videos download.", status,
+                            path=deno, version=".".join(str(part) for part in parsed) if parsed else "",
+                            detail=deno_note + detail, required=False, checked_at=timestamp, found_by=found_by,
+                            **actions))
+    return rows
+
+
+def _own_copy_broken(key: str, bundled_dir: str, configured: str) -> bool:
+    """Whether a missing or broken tool should have been Media Manglers' own bundled copy (so Repair fixes it)."""
+
+    return bool(bundled_dir and not str(configured or "").strip() and bundled_tool(key, bundled_dir))
+
+
 def run_dependency_preflight(
     resources: RuntimeResources,
     *,
@@ -640,6 +768,7 @@ def run_dependency_preflight(
     configured_ffmpeg: str = "",
     configured_ffprobe: str = "",
     configured_ytdlp: str = "",
+    configured_deno: str = "",
     python_candidates: list[str] | None = None,
     runner: CommandRunner = _default_runner,
     checked_at: str | None = None,
@@ -684,45 +813,11 @@ def run_dependency_preflight(
         )
     )
 
-    ytdlp, ytdlp_note = _chosen_or_found(configured_ytdlp, resources.ytdlp_exe)
-    ytdlp_ok, ytdlp_version, ytdlp_error = _tool_version(ytdlp, ["--version"], runner)
-    ytdlp_status = "ready" if ytdlp_ok else "needs_setup"
-    ytdlp_detail = ytdlp_error or "yt-dlp started successfully and can be used for web-video reviews."
-    if ytdlp_ok:
-        match = re.match(r"^(\d{4})\.(\d{1,2})\.(\d{1,2})", ytdlp_version)
-        if match:
-            release_date = datetime(
-                int(match.group(1)),
-                int(match.group(2)),
-                int(match.group(3)),
-                tzinfo=timezone.utc,
-            )
-            checked_date = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            if checked_date.tzinfo is None:
-                checked_date = checked_date.replace(tzinfo=timezone.utc)
-            age_days = max(0, (checked_date - release_date).days)
-            if age_days > 90:
-                ytdlp_status = "update_recommended"
-                ytdlp_detail = (
-                    f"This yt-dlp build is {age_days} days old. Web providers change frequently; "
-                    "update yt-dlp before starting a URL review."
-                )
-    dependencies.append(
-        _dependency(
-            "ytdlp",
-            "yt-dlp",
-            "Downloads supported web-video URLs before local review.",
-            ytdlp_status,
-            path=ytdlp,
-            version=ytdlp_version,
-            detail=ytdlp_note + ytdlp_detail,
-            required=False,
-            action_label="Choose path" if ytdlp_status == "needs_setup" else "Update guide" if ytdlp_status == "update_recommended" else "",
-            action_kind="choose_ytdlp" if ytdlp_status == "needs_setup" else "install_guide" if ytdlp_status == "update_recommended" else "",
-            checked_at=timestamp,
-            found_by=where(ytdlp, configured_ytdlp) if ytdlp_ok else "",
-        )
-    )
+    dependencies.extend(web_tool_rows(resources, configured_ytdlp=configured_ytdlp, configured_deno=configured_deno,
+                                      runner=runner, timestamp=timestamp, bundled_dir=bundled_dir))
+    ytdlp_row, deno_row = dependencies[-2], dependencies[-1]
+    ytdlp = ytdlp_row.path if ytdlp_row.status in {"ready", "update_recommended"} else ""
+    deno = deno_row.path if deno_row.status in {"ready", "update_recommended"} else ""
 
     powershell_ok, powershell_version, powershell_error = _tool_version(
         resources.powershell_exe, ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"], runner
@@ -794,6 +889,13 @@ def run_dependency_preflight(
         else "No usable Python interpreter was found."
     )
     python_found_by = where(selected_path, configured_python) if python_ready else ""
+    # Wave I-C: in a packaged copy whose own Python is missing or does not start, Repair is the way out (Choose path
+    # stays beside it); from the source, Choose path and Python's official page.
+    python_repair = not python_ready and _own_copy_broken("python", bundled_dir, configured_python)
+    if python_repair:
+        python_detail = ("Media Manglers' own Python is missing or did not start, so part of its program folder is "
+                         "damaged or was removed by another program. Choose Repair for how to put it back; your data "
+                         "is not affected.")
     dependencies.append(
         _dependency(
             "python",
@@ -803,10 +905,9 @@ def run_dependency_preflight(
             path=selected_path or (alias_candidates[0] if alias_candidates else configured_python),
             version=str(selected_probe.get("python_version") or ""),
             detail=python_detail,
-            action_label="Choose path" if not python_ready else "Choose path",
-            action_kind="choose_python",
             checked_at=timestamp,
             found_by=python_found_by,
+            **(REPAIR_APP if python_repair else {"action_label": "Choose path", "action_kind": "choose_python"}),
         )
     )
 
@@ -829,8 +930,19 @@ def run_dependency_preflight(
         )
     )
 
+    def own_or_choose(key: str, ok: bool, configured: str, detail: str) -> tuple[str, dict[str, str]]:
+        # Wave I-C: a packaged copy's own FFmpeg or FFprobe that is missing or does not start is repaired, not chosen.
+        if not ok and _own_copy_broken(key, bundled_dir, configured):
+            name = TOOL_SOURCES[key].name
+            return (f"Media Manglers' own {name} is missing or did not start, so part of its program folder is "
+                    f"damaged or was removed by another program. Choose Repair for how to put it back; your data is "
+                    f"not affected. ({detail})"), REPAIR_APP
+        return detail, {"action_label": "Choose path", "action_kind": CHOOSE_KINDS[key]}
+
     ffmpeg, ffmpeg_note = _chosen_or_found(configured_ffmpeg, resources.ffmpeg_exe)
     ffmpeg_ok, ffmpeg_version, ffmpeg_error = _tool_version(ffmpeg, ["-version"], runner)
+    ffmpeg_detail, ffmpeg_actions = own_or_choose(
+        "ffmpeg", ffmpeg_ok, configured_ffmpeg, ffmpeg_note + (ffmpeg_error or "FFmpeg version check completed successfully."))
     dependencies.append(
         _dependency(
             "ffmpeg",
@@ -839,15 +951,17 @@ def run_dependency_preflight(
             "ready" if ffmpeg_ok else "needs_setup",
             path=ffmpeg,
             version=ffmpeg_version,
-            detail=ffmpeg_note + (ffmpeg_error or "FFmpeg version check completed successfully."),
-            action_label="Choose path",
-            action_kind="choose_ffmpeg",
+            detail=ffmpeg_detail,
             checked_at=timestamp,
             found_by=where(ffmpeg, configured_ffmpeg) if ffmpeg_ok else "",
+            **ffmpeg_actions,
         )
     )
     ffprobe, ffprobe_note = _chosen_or_found(configured_ffprobe, resources.ffprobe_exe)
     ffprobe_ok, ffprobe_version, ffprobe_error = _tool_version(ffprobe, ["-version"], runner)
+    ffprobe_detail, ffprobe_actions = own_or_choose(
+        "ffprobe", ffprobe_ok, configured_ffprobe,
+        ffprobe_note + (ffprobe_error or "FFprobe version check completed successfully."))
     dependencies.append(
         _dependency(
             "ffprobe",
@@ -856,11 +970,10 @@ def run_dependency_preflight(
             "ready" if ffprobe_ok else "needs_setup",
             path=ffprobe,
             version=ffprobe_version,
-            detail=ffprobe_note + (ffprobe_error or "FFprobe version check completed successfully."),
-            action_label="Choose path",
-            action_kind="choose_ffprobe",
+            detail=ffprobe_detail,
             checked_at=timestamp,
             found_by=where(ffprobe, configured_ffprobe) if ffprobe_ok else "",
+            **ffprobe_actions,
         )
     )
 
@@ -1018,5 +1131,6 @@ def run_dependency_preflight(
         ffprobe_exe=ffprobe if ffprobe_ok else "",
         python_candidates=candidates,
         checked_at=timestamp,
-        ytdlp_exe=ytdlp if ytdlp_ok else "",
+        ytdlp_exe=ytdlp,
+        deno_exe=deno,
     )

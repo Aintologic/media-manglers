@@ -760,6 +760,33 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertEqual(spin.value(), previous + 1)
         scroll.close()
 
+    def test_a_youtube_address_needs_deno_before_start_and_other_sites_do_not(self) -> None:
+        # Wave I-C: YouTube answers only a yt-dlp that can run its JavaScript checks (Deno).
+        from media_manglers_workbench.resources import DependencyStatus
+
+        window = self._window()
+        window.current_workflow = "1"
+        window.run_settings.update({"input_kind": "url", "output_folder": str(self.root / "out")})
+        others = [item for item in window.resources.dependencies if item.key not in {"ytdlp", "deno"}]
+        window.resources.dependencies = others + [
+            DependencyStatus("yt-dlp", "ready", key="ytdlp", required=False),
+            DependencyStatus("Deno (for YouTube)", "needs_setup", key="deno", required=False,
+                             action_label="Download", action_kind="download_tool")]
+        window.resources.preflight_complete = True
+        deno_blocker = ("YouTube videos need Deno. Open Settings > Dependencies and choose Download on the "
+                        "Deno (for YouTube) row.")
+        window.run_settings["input_path"] = "https://www.youtube.com/watch?v=abc"
+        self.assertIn(deno_blocker, window.validate_current_run())
+        window.run_settings["input_path"] = "https://example.invalid/video"
+        self.assertNotIn(deno_blocker, window.validate_current_run())
+        window.resources.dependencies[-1] = DependencyStatus("Deno (for YouTube)", "ready", key="deno", required=False)
+        window.run_settings["input_path"] = "https://youtu.be/abc"
+        self.assertNotIn(deno_blocker, window.validate_current_run())
+        window.resources.dependencies[-2] = DependencyStatus("yt-dlp", "needs_setup", key="ytdlp", required=False,
+                                                             action_label="Download", action_kind="download_tool")
+        self.assertIn("yt-dlp needs setup before Full Review can download URLs. Open Settings > Dependencies and "
+                      "choose Download on the yt-dlp row.", window.validate_current_run())
+
     def test_url_local_restrictions_and_handoff_flags(self) -> None:
         window = self._window()
         window.run_settings.update(
@@ -791,6 +818,8 @@ class WorkbenchGuiTests(unittest.TestCase):
         window.resources.dependencies = [
             DependencyStatus("test backend", "ready", key="backend_sidecar"),
             DependencyStatus("yt-dlp", "ready", key="ytdlp", required=False),
+            # YouTube links also need Deno now (yt-dlp runs YouTube's JavaScript checks with it).
+            DependencyStatus("Deno (for YouTube)", "ready", key="deno", required=False),
         ]
         window.use_recommended_settings("1")
         window.run_settings["input_kind"] = "url"

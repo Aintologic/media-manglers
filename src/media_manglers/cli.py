@@ -42,6 +42,7 @@ from .core import (
     voice_track,
     whisper_models,
     cross_track_check,
+    web_tools,
 )
 from .providers import argos_local, hybrid_text, whisper_local
 
@@ -226,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         "whisper-models",
         "whisper-model-download",
         "speech-setup",
+        "web-tools-folder",
     ):
         command = subparsers.add_parser(
             name,
@@ -364,6 +366,8 @@ def _build_handlers() -> dict[str, Handler]:
         # Installer plan, Stage 4: the shared first-launch setup the operator agreed to (speech libraries for our
         # own Python, then base.en through the approval path), run in our own Python.
         "speech-setup": speech_setup.setup_from_request,
+        # Wave I-C: where the yt-dlp and Deno Media Manglers downloaded are, for the scripts.
+        "web-tools-folder": web_tools.folder_from_request,
     }
 
 

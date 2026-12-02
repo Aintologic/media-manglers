@@ -39,7 +39,7 @@ import time
 from typing import Any, Callable
 import zipfile
 
-from . import downloads, private_runtime, safe_write, whisper_models
+from . import downloads, private_runtime, safe_write, web_tools, whisper_models
 from .user_folders import addons_root
 
 SET_PREFIX = "sp-"
@@ -483,9 +483,14 @@ def set_up_models(models: list[str], *, opener: downloads.Opener = downloads.ope
 
 def run_setup(*, app: str | os.PathLike[str] | None = None, libraries: bool = True, repair: bool = False,
               models: list[str] | tuple[str, ...] = (VOICE_MODEL,), opener: downloads.Opener = downloads.open_url,
-              report: Reporter | None = None, check_python: bool = True) -> dict[str, Any]:
+              report: Reporter | None = None, check_python: bool = True,
+              web: list[str] | tuple[str, ...] = (), starter: web_tools.Starter = web_tools.start_once) -> dict[str, Any]:
     """The whole first-launch setup, as one job. ``libraries`` is False when a Python of the operator's is kept: it
-    has its own, so only the models it lacks are fetched. ``repair`` sets up again a set that no longer loads."""
+    has its own, so only the models it lacks are fetched. ``repair`` sets up again a set that no longer loads.
+
+    ``web`` names the web-video tools (``web_tools``: yt-dlp and Deno) the same job downloads, after the one question
+    (Wave I-C). A web tool that fails never undoes the speech setup; when only web tools were asked for, a failure
+    fails the job, so its row says so."""
 
     started = time.monotonic()
     report = report or Reporter()
@@ -497,15 +502,27 @@ def run_setup(*, app: str | os.PathLike[str] | None = None, libraries: bool = Tr
                                                repair=repair)
     result["models"] = set_up_models([str(name) for name in models if str(name).strip()], opener=opener,
                                      report=report)
+    keys = [str(key) for key in web if str(key) in web_tools.TOOLS]
+    if keys:
+        result["web_tools"] = web_tools.install(
+            keys, opener=opener, starter=starter,
+            report=lambda stage, text, done, total: report(stage, text, done, total))
+        failed = [item for item in result["web_tools"].values() if not item.get("ok")]
+        if failed and not libraries and not result["models"]:
+            raise web_tools.WebToolRefused(" ".join(str(item.get("error") or "") for item in failed))
     result["seconds"] = round(time.monotonic() - started, 2)
-    report("done", "Speech recognition is set up", 1, 1, force=True)
+    done = ("Speech recognition is set up" if libraries or result["models"] or not keys
+            else f"{web_tools.names(keys)} downloaded")
+    report("done", done, 1, 1, force=True)
     return result
 
 
 def setup_from_request(payload: dict[str, Any]) -> dict[str, Any]:
-    """``speech-setup``: the first-launch setup the operator agreed to (the Workbench runs it, in our own Python)."""
+    """``speech-setup``: the first-launch setup the operator agreed to (the Workbench runs it, in our own Python, or
+    for the web tools alone in the Python it runs its helpers in)."""
 
     models = payload.get("models")
     return run_setup(libraries=bool(payload.get("libraries", True)), repair=bool(payload.get("repair")),
                      models=[str(name) for name in (models if models is not None else [VOICE_MODEL])],
-                     report=Reporter(str(payload.get("progress_file") or "")))
+                     report=Reporter(str(payload.get("progress_file") or "")),
+                     web=[str(key) for key in payload.get("web_tools") or []])

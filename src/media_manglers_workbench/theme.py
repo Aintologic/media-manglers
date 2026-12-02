@@ -110,6 +110,8 @@ DARK_TOKENS = {
     "failed": "#F08A7E",
     "failed_bg": "#3A1E1C",
     "failed_strong": "#B4413C",
+    # Wave I-C: text and button borders on failed_strong (the missing-required-tools bar), 5.6:1.
+    "on_failed_strong": "#FFFFFF",
     "waiting": "#A3ACBA",
     "waiting_bg": "#232833",
     "divider": "#1C2029",
@@ -155,6 +157,8 @@ LIGHT_TOKENS = {
     "failed": "#B3261E",
     "failed_bg": "#FBE3E0",
     "failed_strong": "#B4413C",
+    # Wave I-C: text and button borders on failed_strong (the missing-required-tools bar), 5.6:1.
+    "on_failed_strong": "#FFFFFF",
     "waiting": "#5A6472",
     "waiting_bg": "#E6EAF0",
     "divider": "#E6EAF0",
@@ -363,6 +367,10 @@ QLabel[operatorState="error"] { border-color: $failed_strong; background: $faile
 QFrame#reviewBlockerPanel { padding: ${p10}px; border: 1px solid $attention_border; border-radius: 12px; background: $attention_bg; }
 QFrame#reviewBlockerPanel[operatorState="error"] { border-color: $failed_strong; background: $failed_bg; }
 QFrame#missingToolsNotice { border: 0; border-bottom: 1px solid $attention_border; background: $attention_bg; }
+QFrame#missingToolsNotice[severity="required"] { border-bottom: 1px solid $failed_strong; background: $failed_strong; }
+QFrame#missingToolsNotice[severity="required"] QLabel { color: $on_failed_strong; font-weight: 600; }
+QFrame#missingToolsNotice[severity="required"] QPushButton { background: transparent; border: 1px solid $on_failed_strong; color: $on_failed_strong; font-weight: 600; }
+QFrame#missingToolsNotice[severity="required"] QPushButton:hover { background: $failed_bg; color: $failed; border-color: $on_failed_strong; }
 
 QPushButton { min-height: ${p24}px; padding: ${p6}px ${p14}px; border: 1px solid $input_border; border-radius: 10px; background: transparent; color: $text; }
 QPushButton:hover { background: $card_border; border-color: $outline; }

@@ -121,6 +121,19 @@ class FindToolTests(unittest.TestCase):
         self.assertFalse(needs_download(DependencyStatus("FFmpeg", "ready", key="ffmpeg")))
         self.assertFalse(needs_download(DependencyStatus("FFmpeg", "unavailable", key="ffmpeg")))
         self.assertFalse(needs_download(DependencyStatus("CUDA", "optional", key="cuda")))
+        # Wave I-C: a row Media Manglers fixes itself offers its own button, not the official page as well.
+        self.assertFalse(needs_download(DependencyStatus("yt-dlp", "needs_setup", key="ytdlp",
+                                                         action_label="Download", action_kind="download_tool")))
+        self.assertFalse(needs_download(DependencyStatus("FFmpeg", "needs_setup", key="ffmpeg",
+                                                         action_label="Repair", action_kind="repair_app")))
+
+    def test_yt_dlp_and_deno_are_downloaded_by_media_manglers_into_its_tools_folder(self) -> None:
+        self.assertEqual((TOOL_SOURCES["ytdlp"].downloaded, TOOL_SOURCES["deno"].downloaded),
+                         ("yt-dlp.exe", "deno.exe"))
+        self.assertEqual(TOOL_SOURCES["deno"].winget_id, "DenoLand.Deno")
+        self.assertTrue(TOOL_SOURCES["deno"].page.startswith("https://docs.deno.com/"))
+        for key in ("ffmpeg", "ffprobe", "python", "powershell"):
+            self.assertEqual(TOOL_SOURCES[key].downloaded, "", key)
 
 
 def _script_table(script_name: str) -> dict[str, dict[str, object]]:
@@ -132,10 +145,10 @@ def _script_table(script_name: str) -> dict[str, dict[str, object]]:
         $ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ToolSource' }}, $true) |
             ForEach-Object {{ Invoke-Expression $_.Extent.Text }}
         $table = @{{}}
-        foreach ($key in @('ffmpeg', 'ffprobe', 'ytdlp', 'python', 'whisper')) {{
+        foreach ($key in @('ffmpeg', 'ffprobe', 'ytdlp', 'deno', 'python', 'whisper')) {{
             $source = Get-ToolSource -Key $key
             $table[$key] = @{{ Name = $source.Name; Page = $source.Page; WingetId = $source.WingetId;
-                Bundled = [string]$source.Bundled;
+                Bundled = [string]$source.Bundled; Downloaded = [string]$source.Downloaded;
                 Standard = @($source.Standard | ForEach-Object {{ ,@($_[0], $_[1]) }}) }}
         }}
         $table | ConvertTo-Json -Depth 5 -Compress
@@ -164,6 +177,8 @@ class ScriptTableTests(unittest.TestCase):
                     self.assertEqual(entry["WingetId"], source.winget_id)
                     # Installer plan, Stage 1: where Media Manglers' own copy sits.
                     self.assertEqual(entry["Bundled"], source.bundled)
+                    # Wave I-C: the copy Media Manglers downloads itself (yt-dlp and Deno).
+                    self.assertEqual(entry["Downloaded"], source.downloaded)
                     standard = [tuple(item) for item in (entry["Standard"] or [])]
                     self.assertEqual(standard, list(source.standard))
 

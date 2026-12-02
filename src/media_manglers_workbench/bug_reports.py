@@ -1350,6 +1350,7 @@ class BugReportsPage(QWidget):
         settings["ffmpeg_path"] = resources.ffmpeg_exe
         settings["ffprobe_path"] = resources.ffprobe_exe
         settings["ytdlp_path"] = resources.ytdlp_exe
+        settings["deno_path"] = getattr(resources, "deno_exe", "")
         # 114/115: skip/pause requests reach the backend through this file.
         settings["run_control_path"] = str(self.run_folder / "run-control.json")
         self.run_settings = settings

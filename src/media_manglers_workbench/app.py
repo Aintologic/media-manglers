@@ -68,7 +68,7 @@ from media_manglers.core import (
     review_orchestration,
 )
 from media_manglers.core import app_cache, app_locks, inbox_move, inbox_records, recording_records, safe_write, speech_facts
-from media_manglers.core import speech_setup
+from media_manglers.core import speech_setup, web_tools
 from .track_roles import SETTING_KEY as TRACK_ROLES_SETTING_KEY
 from media_manglers.core.recording_records import Records, import_legacy_settings
 from media_manglers.core.user_folders import recordings_drive_problem, set_recordings_folders, temporary_folder_problem
@@ -105,12 +105,14 @@ from .build_identity import resolve_build_identity
 from .command_builder import CommandSpec, build_workflow_command, validate_effective_command
 from .dependencies import (
     NO_BYTECODE,
+    OPEN_PAGE,
     SPEECH_ROW,
     VOICE_MODEL,
     DependencyCheckStopped,
     DependencyPreflightResult,
     StoppableRunner,
     _end_process_tree,
+    row_buttons,
     run_dependency_preflight,
     translation_needs_argos,
 )
@@ -299,6 +301,7 @@ DEPENDENCY_HELP_ANCHORS = {
     "ffmpeg": "ffmpeg-and-ffprobe",
     "ffprobe": "ffmpeg-and-ffprobe",
     "ytdlp": "yt-dlp-and-web-video-urls",
+    "deno": "yt-dlp-and-web-video-urls",
     "whisper": "python-whisper-and-pytorch",
     "whisper_model": "whisper-model-downloads",
     "torch": "python-whisper-and-pytorch",
@@ -412,6 +415,7 @@ TRANSIENT_PROFILE_KEYS = {
     "dependency_ffmpeg_path",
     "dependency_ffprobe_path",
     "dependency_ytdlp_path",
+    "dependency_deno_path",
     "bundled_tools_question_answered",
     "speech_setup_declined",
     "whisper_model_download_approved",
@@ -502,6 +506,19 @@ def _parse_url_lines(value: str) -> tuple[list[str], list[str]]:
             seen.add(key)
             urls.append(line)
     return urls, invalid
+
+
+# Wave I-C: the sites whose videos need yt-dlp's JavaScript runtime (Deno). yt-dlp's EJS page names YouTube.
+_YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+
+
+def _is_youtube_url(value: str) -> bool:
+    """True for an http(s) address on YouTube (www., m., music. and the short youtu.be form)."""
+    match = re.match(r"(?i)^https?://([^/?#]+)", str(value or "").strip())
+    if match is None:
+        return False
+    host = match.group(1).rsplit("@", 1)[-1].split(":", 1)[0].rstrip(".").casefold()
+    return any(host == name or host.endswith("." + name) for name in _YOUTUBE_HOSTS)
 
 
 def _operator_error_text(value: str) -> str:
@@ -804,8 +821,10 @@ class DependencyCheckThread(QThread):
         quick_model: str = "",
         main_model: str = "",
         downloading_models: list[str] | None = None,
+        configured_deno: str = "",
     ) -> None:
         super().__init__()
+        self.configured_deno = configured_deno
         self.quick_model = quick_model
         self.main_model = main_model
         self.downloading_models = list(downloading_models or [])
@@ -836,6 +855,7 @@ class DependencyCheckThread(QThread):
                 configured_ffmpeg=self.configured_ffmpeg,
                 configured_ffprobe=self.configured_ffprobe,
                 configured_ytdlp=self.configured_ytdlp,
+                configured_deno=self.configured_deno,
                 configured_vlc=self.configured_vlc,
                 runner=self._runner,
                 translation_needs_argos=self.translation_needs_argos,
@@ -960,17 +980,39 @@ class SpeechSetupThread(HelperDownloadThread):
     Media Manglers' own Python: the speech libraries (unless a Python of yours is kept), then base.en."""
 
     def __init__(self, argv: list[str], request: Path, result: Path, progress: Path, *, libraries: bool,
-                 models: list[str], repair: bool = False) -> None:
+                 models: list[str], repair: bool = False, web: list[str] | None = None) -> None:
         super().__init__(argv, request, result, progress,
-                         {"libraries": bool(libraries), "repair": bool(repair), "models": list(models)})
+                         {"libraries": bool(libraries), "repair": bool(repair), "models": list(models),
+                          "web_tools": list(web or [])})
+        self.web = list(web or [])
+        self.speech = bool(libraries or models)
 
     def finished_text(self, data: dict[str, Any]) -> str:
+        return setup_finished_text(data, speech=self.speech)
+
+
+def setup_finished_text(data: dict[str, Any], *, speech: bool = True) -> str:
+    """What the shared setup's banner and Settings > Dependencies say when it ends: the speech part, then each web
+    tool (Wave I-C), with what went wrong for one that did not download, in plain words."""
+
+    parts: list[str] = []
+    if speech:
         reused = [str(item.get("name")) for item in data.get("models") or [] if item.get("reused")]
         note = f" The Whisper model {', '.join(reused)} already on this PC was used as it is." if reused else ""
         notes = (data.get("libraries") or {}).get("notes") or []
         later = (" Some older files could not be removed yet; the next setup removes them."
                  if any("not removed yet" in str(item) for item in notes) else "")
-        return "Speech recognition is set up." + note + later
+        parts.append("Speech recognition is set up." + note + later)
+    for item in (data.get("web_tools") or {}).values():
+        name = str(item.get("name") or "")
+        if item.get("ok") and item.get("already_newest"):
+            parts.append(f"{name} {item.get('tag') or ''} was already the newest; nothing was downloaded.")
+        elif item.get("ok"):
+            parts.append(f"{name} {item.get('tag') or ''} is downloaded, checked and ready.")
+        else:
+            parts.append(f"{name} was not downloaded: {item.get('error') or 'it did not finish'} Choose Download on "
+                         f"its row in Settings > Dependencies to try again.")
+    return " ".join(part.replace("  ", " ") for part in parts) or "Done."
 
 
 class AdvancedSettingsDialog(QDialog):
@@ -1497,7 +1539,9 @@ class WorkbenchWindow(QMainWindow):
         # page loses height; it is hidden unless the first readiness check of this launch finds
         # a required tool missing.
         self.missing_tools_notice = MissingToolsNotice(
-            self.open_tool_download_page, self.open_dependency_setup, content
+            self.open_tool_download_page, self.open_dependency_setup, content,
+            # Wave I-C: the bar's buttons do what the row does first (Download by Media Manglers, Repair).
+            fix=lambda key, kind: self._dependency_action(key, kind),
         )
         # Installer plan, Stage 4: the first-launch setup's job banner sits across the top of every page, below the
         # missing-tools notice when that shows, so its progress is seen wherever the operator is; the pages start below
@@ -5108,12 +5152,29 @@ class WorkbenchWindow(QMainWindow):
             if ytdlp is None or not ytdlp.ready:
                 if ytdlp is not None and ytdlp.status == "update_recommended":
                     errors.append(
-                        "yt-dlp is too old for a dependable web-video review. Update it, then readiness will recheck automatically."
+                        "yt-dlp is too old for a dependable web-video review. Open Settings > Dependencies and choose "
+                        f"{ytdlp.action_label or 'Update'} on the yt-dlp row; readiness then rechecks by itself."
                     )
                 else:
                     errors.append(
-                        "yt-dlp needs setup before Full Review can download URLs. Open Settings > Dependencies."
+                        "yt-dlp needs setup before Full Review can download URLs. Open Settings > Dependencies and "
+                        "choose Download on the yt-dlp row."
                     )
+            # Wave I-C: YouTube answers only a yt-dlp that can run its JavaScript checks, so a YouTube address needs
+            # Deno too; other sites do not.
+            if any(_is_youtube_url(url) for url in _parse_url_lines(source)[0]):
+                deno = self._dependency_by_key("deno")
+                if deno is None or not deno.ready:
+                    if deno is not None and deno.status == "update_recommended":
+                        errors.append(
+                            "Deno is too old for YouTube's checks. Open Settings > Dependencies and choose "
+                            f"{deno.action_label or 'Update'} on the Deno (for YouTube) row."
+                        )
+                    else:
+                        errors.append(
+                            "YouTube videos need Deno. Open Settings > Dependencies and choose Download on the "
+                            "Deno (for YouTube) row."
+                        )
         if self.current_workflow == WORKFLOW_CODEX_EVIDENCE:
             if (
                 self.current_profile_metadata is not None
@@ -5576,6 +5637,8 @@ class WorkbenchWindow(QMainWindow):
         settings["ffmpeg_path"] = self.resources.ffmpeg_exe
         settings["ffprobe_path"] = self.resources.ffprobe_exe
         settings["ytdlp_path"] = self.resources.ytdlp_exe
+        # Wave I-C: the Deno yt-dlp is pointed at for YouTube.
+        settings["deno_path"] = self.resources.deno_exe
         if str(settings.get("input_kind") or "local") == "url":
             urls, _invalid = _parse_url_lines(str(settings.get("input_path") or ""))
             settings["input_path"] = "\n".join(urls)
@@ -9134,34 +9197,36 @@ class WorkbenchWindow(QMainWindow):
                 item.setData(Qt.ItemDataRole.UserRole, dependency.key or dependency.name)
                 item.setToolTip(value)
                 self.dependency_table.setItem(row, column, item)
-            action = None
-            if dependency.action_label:
-                action = QPushButton(dependency.action_label)
-                action.setAccessibleName(
-                    f"{dependency.action_label} for {dependency.name}"
-                )
-                action.clicked.connect(
-                    lambda checked=False, key=dependency.key: self._dependency_action(key)
-                )
-            # 188: a tool that is missing or outdated also offers its official page.
-            download = None
-            if needs_download(dependency):
-                download = QPushButton("Download")
-                download.setAccessibleName(f"Download {dependency.name}")
-                download.setToolTip(f"Open the official {dependency.name} page in your browser")
-                download.clicked.connect(
-                    lambda checked=False, key=dependency.key: self.open_tool_download_page(key)
-                )
-            if action is not None and download is not None:
+            # Wave I-C: one rule for every row's buttons (dependencies.row_buttons): its own action, then Choose path
+            # beside a fix Media Manglers makes itself, or else (188) the tool's official page while it is missing.
+            buttons: list[QPushButton] = []
+            for label, kind in row_buttons(dependency):
+                button = QPushButton(label)
+                if kind == OPEN_PAGE:
+                    button.setAccessibleName(f"Download {dependency.name}")
+                    button.setToolTip(f"Open the official {dependency.name} page in your browser")
+                    button.clicked.connect(
+                        lambda checked=False, key=dependency.key: self.open_tool_download_page(key)
+                    )
+                else:
+                    button.setAccessibleName(f"{label} for {dependency.name}")
+                    if kind == "download_tool":
+                        button.setToolTip(f"Download {dependency.name} from its official release into Media "
+                                          "Manglers' own tools folder")
+                    button.clicked.connect(
+                        lambda checked=False, key=dependency.key, kind=kind: self._dependency_action(key, kind)
+                    )
+                buttons.append(button)
+            if len(buttons) > 1:
                 cell = QWidget()
                 cell_layout = QHBoxLayout(cell)
                 cell_layout.setContentsMargins(0, 0, 0, 0)
                 cell_layout.setSpacing(4)
-                cell_layout.addWidget(action)
-                cell_layout.addWidget(download)
+                for button in buttons:
+                    cell_layout.addWidget(button)
                 self.dependency_table.setCellWidget(row, 4, cell)
-            elif action is not None or download is not None:
-                self.dependency_table.setCellWidget(row, 4, action or download)
+            elif buttons:
+                self.dependency_table.setCellWidget(row, 4, buttons[0])
             else:
                 # A row that had buttons before keeps them unless they are taken away.
                 self.dependency_table.removeCellWidget(row, 4)
@@ -9236,6 +9301,7 @@ class WorkbenchWindow(QMainWindow):
             quick_model=quick_model,
             main_model=main_model,
             downloading_models=list(getattr(self.model_download_thread, "models", None) or []),
+            configured_deno=str(self.app_settings.get("dependency_deno_path") or ""),
         )
         thread.check_ready.connect(self._dependency_check_ready)
         thread.check_failed.connect(self._dependency_check_failed)
@@ -9254,6 +9320,7 @@ class WorkbenchWindow(QMainWindow):
         self.resources.ffmpeg_exe = result.ffmpeg_exe
         self.resources.ffprobe_exe = result.ffprobe_exe
         self.resources.ytdlp_exe = result.ytdlp_exe
+        self.resources.deno_exe = result.deno_exe
         self.resources.python_candidates = result.python_candidates
         self.resources.preflight_complete = True
         self.resources.last_dependency_check = result.checked_at
@@ -9261,7 +9328,10 @@ class WorkbenchWindow(QMainWindow):
         # path always means one the operator chose; paths saved before keep working as chosen.
         self.refresh_dependency_status()
         self.refresh_review_summary()
-        self.missing_tools_notice.show_once(self.resources.dependencies)
+        # Wave I-C: optional tools (yt-dlp, Deno) are brought up at start-up only until the operator said Not now to
+        # the first-launch question; their rows still offer Download.
+        self.missing_tools_notice.show_once(
+            self.resources.dependencies, include_optional=not self.app_settings.get("speech_setup_declined"))
         if self.ask_about_saved_tool_paths():
             return  # the bundled copies were chosen: the check runs again, and its result asks what follows
         # Installer plan, Stage 4: the one first-launch question, once, until speech recognition is set up or the
@@ -9470,15 +9540,22 @@ class WorkbenchWindow(QMainWindow):
             f"Copied: {command}. Paste it into a terminal to install; the Workbench does not run it."
         )
 
-    def _dependency_action(self, key: str) -> None:
+    def _dependency_action(self, key: str, kind: str = "") -> None:
         dependency = next(
             (item for item in self.resources.dependencies if item.key == key),
             None,
         )
         if dependency is None:
             return
+        if kind and kind != dependency.action_kind:
+            # Wave I-C: the row's second button (Choose path beside Download, Update or Repair).
+            dependency = replace(dependency, action_kind=kind)
         if dependency.action_kind == "check":
             self.start_dependency_check()
+            return
+        if dependency.action_kind == "download_tool":
+            # Wave I-C: Media Manglers downloads yt-dlp or Deno itself; the click is the agreement.
+            self.start_web_tools_download([dependency.key])
             return
         if dependency.action_kind.startswith("choose_"):
             labels = {
@@ -9486,6 +9563,7 @@ class WorkbenchWindow(QMainWindow):
                 "choose_ffmpeg": ("Choose FFmpeg executable", "dependency_ffmpeg_path"),
                 "choose_ffprobe": ("Choose FFprobe executable", "dependency_ffprobe_path"),
                 "choose_ytdlp": ("Choose yt-dlp executable", "dependency_ytdlp_path"),
+                "choose_deno": ("Choose Deno executable", "dependency_deno_path"),
             }
             title, setting_key = labels[dependency.action_kind]
             path, _ = QFileDialog.getOpenFileName(
@@ -9522,8 +9600,11 @@ class WorkbenchWindow(QMainWindow):
             return
         guidance = {
             "repair_app": (
-                "Use a complete Media Manglers application folder containing Video Mangler.ps1 and "
-                "python-core\\src\\media_manglers. Re-extract or reinstall the same candidate, then choose Refresh readiness."
+                "Part of Media Manglers' own program folder is missing or damaged (another program may have removed "
+                "or quarantined a file). To put it back: if you installed Media Manglers, run the same Media Manglers "
+                "installer again; if you use the portable ZIP, extract the ZIP again into a new folder and start it "
+                "from there. Your settings, library and recordings are not touched either way. Then choose Refresh "
+                "readiness."
             ),
             "install_guide": (
                 "Install or repair this component only in the Python/runtime you intend Media Manglers to use. "
@@ -10156,12 +10237,19 @@ class WorkbenchWindow(QMainWindow):
             return self.resources
         return SimpleNamespace(python_exe=python, backend_source_root=self.resources.backend_source_root)
 
+    def missing_web_tools(self) -> list[str]:
+        """Wave I-C: the web-video tools (yt-dlp, Deno) that are not on this PC, from their readiness rows."""
+
+        return [key for key in web_tools.ORDER
+                if (row := self._dependency_by_key(key)) is not None and row.status == "needs_setup"
+                and row.action_kind == "download_tool"]
+
     def speech_setup_needs(self) -> dict[str, Any] | None:
         """What the first-launch setup would fetch now, from the readiness rows: {"libraries": bool, "repair": bool,
-        "models": [...], "bytes": int, "yours": bool}. ``yours`` is True when a Python of the operator's is in use
-        (it has its own speech libraries). None when nothing is missing, or when this copy has no setup of its own (a
-        run from the source). A damaged base.en is not here: it is never replaced without its own approval
-        (Stage 3)."""
+        "models": [...], "web": [...], "bytes": int, "yours": bool}. ``yours`` is True when a Python of the operator's
+        is in use (it has its own speech libraries); ``web`` names the web-video tools that are missing (Wave I-C).
+        None when nothing is missing, or when this copy has no setup of its own (a run from the source). A damaged
+        base.en is not here: it is never replaced without its own approval (Stage 3)."""
 
         row = self._dependency_by_key(SPEECH_ROW)
         if row is None or not self.private_python():
@@ -10170,32 +10258,48 @@ class WorkbenchWindow(QMainWindow):
         voice = next((item for item in self.resources.dependencies
                       if item.key.startswith("whisper_model") and item.model == VOICE_MODEL), None)
         models = [VOICE_MODEL] if voice is not None and voice.model_state == "missing" else []
-        if not libraries and not models:
+        web = self.missing_web_tools()
+        if not libraries and not models and not web:
             return None
         lock = speech_setup.read_lock(Path(self.resources.bundled_dir).parent)
         size = (lock.total_bytes if libraries and lock is not None else 0) + (
             speech_setup.VOICE_MODEL_BYTES if models else 0)
         return {"libraries": libraries, "repair": libraries and row.model_state == "damaged", "models": models,
-                "bytes": size, "yours": row.found_by == FOUND_ON_PC}
+                "web": web, "bytes": size, "web_bytes": web_tools.estimate_bytes(web),
+                "yours": row.found_by == FOUND_ON_PC}
 
     @staticmethod
     def speech_setup_question(needs: dict[str, Any]) -> str:
-        """The one question, in the words of the installer plan; only what is missing is named."""
+        """The one question, in the words of the installer plan; only what is missing is named. Wave I-C: the
+        web-video tools are part of the same question, never a second one."""
 
+        web = list(needs.get("web") or [])
+        web_text = ""
+        if web:
+            many = len(web) > 1
+            web_text = (f"{web_tools.names(web)} (about {int(needs.get('web_bytes') or 0) / 1_000_000:,.0f} MB from "
+                        f"{'their' if many else 'its'} official GitHub release{'s' if many else ''}), for reviews of "
+                        "web videos such as YouTube")
+        also = (f" It also needs {web_text}; {'they go' if len(web) > 1 else 'it goes'} into Media Manglers' own "
+                "tools folder in your user folder, not on PATH." if web_text else "")
         if needs.get("libraries"):
             sources = ("the Python Package Index and the Whisper model server" if needs.get("models")
                        else "the Python Package Index")
             again = " (again: the copy in your user folder no longer loads)" if needs.get("repair") else ""
             return (f"Media Manglers needs speech-recognition files to make transcripts{again}: about "
                     f"{int(needs.get('bytes') or 0) / 1_000_000_000:.2f} GB from {sources}. They are saved in your "
-                    "user folder, not in the program folder. Download now?")
-        models = ", ".join(str(name) for name in needs.get("models") or [])
-        yours = (" Your own Python is used for transcripts and has its own speech libraries, so nothing else is "
-                 "downloaded." if needs.get("yours") else "")
-        return (f"Media Manglers needs the Whisper model {models} (about "
-                f"{int(needs.get('bytes') or 0) / 1_000_000:,.0f} MB) to find which track is your voice.{yours} It "
-                "comes from the Whisper model server and is saved in the Whisper model cache in your user folder. "
-                "Download now?")
+                    f"user folder, not in the program folder.{also} Download now?")
+        if needs.get("models"):
+            models = ", ".join(str(name) for name in needs.get("models") or [])
+            yours = (" Your own Python is used for transcripts and has its own speech libraries, so nothing else is "
+                     "downloaded for them." if needs.get("yours") else "")
+            return (f"Media Manglers needs the Whisper model {models} (about "
+                    f"{int(needs.get('bytes') or 0) / 1_000_000:,.0f} MB) to find which track is your voice.{yours} It "
+                    f"comes from the Whisper model server and is saved in the Whisper model cache in your user "
+                    f"folder.{also} Download now?")
+        return (f"Media Manglers needs {web_text}. {'They are' if len(web) > 1 else 'It is'} saved in Media Manglers' "
+                "own tools folder in your user folder, not on PATH, and nothing else on your PC is changed. Download "
+                "now?")
 
     def _ask_speech_setup(self, text: str) -> bool:
         """The question itself: True for Download, False for Not now (or the window closed). Not now is the default,
@@ -10203,7 +10307,11 @@ class WorkbenchWindow(QMainWindow):
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Set up speech recognition?")
+        # Wave I-C: the one question may also (or only) be about the web-video tools; its title says what it asks.
+        speech = "speech-recognition" in text or "Whisper model" in text
+        web = "official GitHub release" in text
+        box.setWindowTitle("Set up Media Manglers?" if speech and web else "Download the web-video tools?" if web
+                           else "Set up speech recognition?")
         box.setText(text)
         download = box.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
         not_now = box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
@@ -10234,17 +10342,22 @@ class WorkbenchWindow(QMainWindow):
             self.save_app_settings()
             self._write_workbench_log("Speech recognition setup: Not now.")
             self.dependency_summary.setText(
-                "Speech recognition is not set up. Choose Set up on its row in Settings > Dependencies when you want "
-                "it; transcripts need it, and everything else works without it.")
+                "Nothing was downloaded. Choose Set up or Download on the rows in Settings > Dependencies when you "
+                "want them; transcripts need speech recognition, web videos need yt-dlp and Deno, and everything "
+                "else works without them.")
             return False
+        if not needs["libraries"] and not needs["models"]:
+            return self.start_web_tools_download(list(needs.get("web") or []))
         return self.start_speech_setup(libraries=bool(needs["libraries"]), models=list(needs["models"]),
-                                       repair=bool(needs.get("repair")), yours=bool(needs.get("yours")))
+                                       repair=bool(needs.get("repair")), yours=bool(needs.get("yours")),
+                                       web=list(needs.get("web") or []))
 
     def start_speech_setup(self, *, libraries: bool, models: list[str], repair: bool = False,
-                           yours: bool = False) -> bool:
+                           yours: bool = False, web: list[str] | None = None) -> bool:
         """Run the shared first-launch setup in Media Manglers' own Python, with its job banner across the top of
         every page; readiness is checked again when it ends. One download job runs at a time: the setup fetches
-        base.en too, so it waits for an approved model download to finish, and the other way round."""
+        base.en too, so it waits for an approved model download to finish, and the other way round. ``web`` names
+        the web-video tools the same job downloads (Wave I-C)."""
 
         if self.speech_setup_thread is not None or not self.private_python() or self.resources.backend_source_root is None:
             return False
@@ -10252,12 +10365,13 @@ class WorkbenchWindow(QMainWindow):
             self.dependency_summary.setText("A Whisper model download is running. Choose Set up again when it has "
                                             "finished.")
             return False
+        web = [key for key in (web or []) if key in web_tools.TOOLS]
         work = Path(str(self.app_settings.get("temp_folder") or default_temp_folder())) / (
             f"speech-setup-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
         request, result = work / "request.json", work / "result.json"
         argv = cli_command(self._download_runner(), "speech-setup", request, result).argv
         thread = SpeechSetupThread(argv, request, result, work / "progress.json", libraries=libraries, models=models,
-                                   repair=repair)
+                                   repair=repair, **({"web": web} if web else {}))
         thread.progress_changed.connect(lambda text, worker=thread: self._show_speech_setup(text, worker.percent))
         thread.download_finished.connect(lambda ok, message, folder=work: self._speech_setup_finished(ok, message, folder))
         thread.finished.connect(lambda worker=thread: self._speech_setup_stopped(worker))
@@ -10267,7 +10381,44 @@ class WorkbenchWindow(QMainWindow):
         what = ("yes, set up again" if repair else "yes" if libraries
                 else "no, the Python in use has its own" if yours else "no, already set up")
         self._write_workbench_log(f"Speech recognition setup agreed and started (speech libraries: {what}; "
-                                  f"models: {', '.join(models) or 'none'}).")
+                                  f"models: {', '.join(models) or 'none'}; web tools: {', '.join(web) or 'none'}).")
+        thread.start()
+        return True
+
+    def start_web_tools_download(self, keys: list[str]) -> bool:
+        """Wave I-C: download yt-dlp and Deno (or the one of them asked for) into Media Manglers' own tools folder, as
+        the same kind of job as the first-launch setup, with its banner across the top of every page. It runs in
+        Media Manglers' own Python when this copy has one (from the source, in the Python the helpers run in); the
+        copy in use is replaced only once the new one is checked and starts. Readiness is checked again after it."""
+
+        keys = [key for key in web_tools.ORDER if key in keys]
+        if not keys:
+            return False
+        if self.speech_setup_thread is not None or self.model_download_thread is not None:
+            self.dependency_summary.setText("Another download is running now. Choose Download again when the bar at "
+                                            "the top of the window says it has finished.")
+            return False
+        runner = self._download_runner()
+        if not getattr(runner, "python_exe", "") or self.resources.backend_source_root is None:
+            self.dependency_summary.setText(
+                "The download cannot start until the Python that runs Media Manglers' helpers is ready. Fix the "
+                "Python rows, then Refresh readiness.")
+            return False
+        work = Path(str(self.app_settings.get("temp_folder") or default_temp_folder())) / (
+            f"web-tools-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        request, result = work / "request.json", work / "result.json"
+        argv = cli_command(runner, "speech-setup", request, result).argv
+        thread = SpeechSetupThread(argv, request, result, work / "progress.json", libraries=False, models=[],
+                                   web=keys)
+        thread.progress_changed.connect(lambda text, worker=thread: self._show_speech_setup(text, worker.percent))
+        thread.download_finished.connect(lambda ok, message, folder=work: self._speech_setup_finished(ok, message, folder))
+        thread.finished.connect(lambda worker=thread: self._speech_setup_stopped(worker))
+        self.speech_setup_thread = thread
+        names = web_tools.names(keys)
+        self._show_speech_setup(f"Downloading {names} from {'their' if len(keys) > 1 else 'its'} official release",
+                                None)
+        self.dependency_summary.setText(f"Downloading {names}. You can keep working meanwhile.")
+        self._write_workbench_log(f"Web tools download started: {names}.")
         thread.start()
         return True
 
@@ -10289,11 +10440,15 @@ class WorkbenchWindow(QMainWindow):
                                            state="active", percent=percent))
 
     def _speech_setup_finished(self, ok: bool, message: str, work: Path) -> None:
-        self.setup_banner.show_job(JobInfo(token=self.SPEECH_SETUP_TOKEN, title=self.SPEECH_SETUP_TITLE,
+        worker = self.speech_setup_thread
+        speech = bool(getattr(worker, "speech", True))
+        title = self.SPEECH_SETUP_TITLE if speech else "Web video tools"
+        self.setup_banner.show_job(JobInfo(token=self.SPEECH_SETUP_TOKEN, title=title,
                                            state="completed" if ok else "attention", detail=message))
         self.dependency_summary.setText(message)
-        self._write_workbench_log(f"Speech recognition setup {'finished' if ok else 'failed'}: {message}")
-        if ok:
+        self._write_workbench_log(f"{'Speech recognition setup' if speech else 'Web tools download'} "
+                                  f"{'finished' if ok else 'failed'}: {message}")
+        if ok and speech:
             self.app_settings["speech_setup_declined"] = False
             self.save_app_settings()
             # M7 of the Wave I-A review: the setup fetches base.en too, so skipped recordings are listened to again.

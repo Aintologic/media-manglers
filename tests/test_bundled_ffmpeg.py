@@ -148,8 +148,28 @@ class SourceBundleTests(unittest.TestCase):
             self.assertTrue(item["licence"], item["stage"])
         for name in ("50-x264.sh", "50-libmp3lame.sh", "fonts/50-freetype.sh", "50-librsvg/99-librsvg.sh"):
             self.assertTrue(any(item["stage"].endswith(name) for item in stages), name)
-        self.assertTrue(any("zvbi" in line for line in self.pins["known_problems"]),
-                        "the known licence conflict is written down, not hidden")
+        for item in stages:
+            for extra in item.get("also", []):
+                self.assertRegex(extra["commit"], r"^[0-9a-f]{40}$", f"{item['stage']}: {extra['repo']}")
+        self.assertTrue(any(item["stage"].endswith("45-opencl.sh") and item.get("also") for item in stages),
+                        "a stage's second repository is named too")
+
+    def test_zvbi_is_not_in_the_pinned_build(self) -> None:
+        # FFmpeg-Builds made zvbi nonfree-only on 2026-11-07 (commit 162691525a); the October pin linked GPL-2.0-only
+        # parts of it into a GPL-3.0-or-later build. A month-end build from after that date is configured without it.
+        self.assertFalse([item for item in self.pins["dependencies"] if "zvbi" in item["stage"]])
+        self.assertFalse([line for line in self.pins["known_problems"] if "LICENCE CONFLICT" in line])
+        built = self.pins["binary"]["release"].removeprefix("autobuild-")[:10]
+        self.assertGreaterEqual(built, "2026-11-07", "made after FFmpeg-Builds stopped building zvbi into GPL builds")
+        ffmpeg = LOCK["components"]["ffmpeg"]
+        self.assertFalse([item for item in ffmpeg.get("publish_blockers") or [] if "zvbi" in item])
+        self.assertIn("--disable-libzvbi", ffmpeg["zvbi"])
+
+    def test_the_readme_names_the_pinned_toolchain_versions(self) -> None:
+        self.assertEqual(self.bundle.toolchain_versions(self.pins), {"gcc": "16.2.0", "rust": "1.100.0"})
+        self.assertIn("GCC {gcc}", self.bundle.README)
+        self.assertIn("rustc {rust}", self.bundle.README)
+        self.assertNotRegex(self.bundle.README, r"rustc \d", "the version comes from the pins, never typed in")
 
     def test_without_the_builds_own_cache_no_bundle_is_called_complete(self) -> None:
         from unittest import mock
@@ -175,9 +195,8 @@ class SourceBundleTests(unittest.TestCase):
         self.bundle.remove_tree(self.root / "work")
         self.assertFalse((self.root / "work").exists())
 
-    def test_the_lock_marks_the_pinned_build_not_for_release(self) -> None:
-        blockers = LOCK["components"]["ffmpeg"].get("publish_blockers") or []
-        self.assertTrue(any("zvbi" in item for item in blockers))
+    def test_any_publish_blocker_in_the_lock_is_announced_by_the_build(self) -> None:
+        self.assertIsInstance(LOCK["components"]["ffmpeg"].get("publish_blockers"), list)
         build = (REPO_ROOT / "tools" / "installer" / "Build-PackagedRuntime.ps1").read_text(encoding="utf-8")
         self.assertIn("publish_blockers", build, "the build says so on every run")
         self.assertIn("privacy_check.py", build, "and scans what it put in runtime\\")
