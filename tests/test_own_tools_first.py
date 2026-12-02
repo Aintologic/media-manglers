@@ -563,5 +563,38 @@ class SavedPathQuestionTests(unittest.TestCase):
         self.assertNotIn("bundled_tools_question_answered", fake.app_settings)
 
 
+# Where each tool was found, written to the Workbench log (Wave I-C) ----------------------------------------------
+
+
+class ReadinessLogTests(unittest.TestCase):
+    def test_each_row_is_logged_with_where_it_was_found_and_never_its_path(self) -> None:
+        from media_manglers_workbench.app import readiness_log_lines
+        from media_manglers_workbench.resources import DependencyStatus
+
+        private = r"C:\Users\someone\AppData\Local\MediaManglers\addons\tools\yt-dlp.exe"
+        rows = [DependencyStatus("FFmpeg", "ready", key="ffmpeg", path=r"C:\Program Files\x\ffmpeg.exe",
+                                 found_by=tool_sources.FOUND_BUNDLED),
+                DependencyStatus("yt-dlp", "ready", key="ytdlp", required=False, path=private,
+                                 found_by=tool_sources.FOUND_DOWNLOADED),
+                DependencyStatus("Deno (for YouTube)", "needs_setup", key="deno", required=False,
+                                 action_label="Download", action_kind="download_tool"),
+                DependencyStatus("Whisper model: base.en", "needs_setup", key="model_base_en", required=False,
+                                 path=private, action_label="Approve download", action_kind="approve_model")]
+        lines = readiness_log_lines(rows)
+        # These two ready rows were made with no action, so they offer no button (the real check adds Choose path).
+        self.assertEqual(lines[0], "Readiness: FFmpeg | Ready | Bundled with Media Manglers | offers: nothing")
+        self.assertEqual(lines[1], "Readiness: yt-dlp | Ready | Downloaded by Media Manglers | offers: nothing")
+        self.assertTrue(lines[2].startswith("Readiness: Deno (for YouTube) | Needs setup | not found | offers: Download"))
+        self.assertTrue(lines[3].startswith("Readiness: Whisper model: base.en | Needs setup | not found | offers: "
+                                            "Approve download"))
+        self.assertFalse([line for line in lines if "\\" in line or "someone" in line], "no path is written")
+
+    def test_the_window_logs_the_rows_when_a_check_ends(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "src" / "media_manglers_workbench" / "app.py").read_text(
+            encoding="utf-8")
+        finished = source.index('self._write_workbench_log("Readiness check finished.")')
+        self.assertIn("readiness_log_lines(self.resources.dependencies)", source[finished:finished + 300])
+
+
 if __name__ == "__main__":
     unittest.main()

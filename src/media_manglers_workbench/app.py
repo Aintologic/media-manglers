@@ -991,6 +991,18 @@ class SpeechSetupThread(HelperDownloadThread):
         return setup_finished_text(data, speech=self.speech)
 
 
+def readiness_log_lines(dependencies: list[DependencyStatus]) -> list[str]:
+    """One Workbench-log line per readiness row once a check ends: its name, its state, where the tool was found
+    ("Bundled with Media Manglers", "Downloaded by Media Manglers", ...) and the buttons the row offers. Never a path,
+    so a log shared in a bug report names no folder of the operator's; the rows on screen still show the paths."""
+
+    lines = []
+    for item in dependencies:
+        offers = ", ".join(label for label, _kind in row_buttons(item)) or "nothing"
+        lines.append(f"Readiness: {item.name} | {item.display_status} | {item.found_by or 'not found'} | offers: {offers}")
+    return lines
+
+
 def setup_finished_text(data: dict[str, Any], *, speech: bool = True) -> str:
     """What the shared setup's banner and Settings > Dependencies say when it ends: the speech part, then each web
     tool (Wave I-C), with what went wrong for one that did not download, in plain words."""
@@ -9425,6 +9437,8 @@ class WorkbenchWindow(QMainWindow):
             # 193: stopped because the Workbench closed; nothing resumes or navigates.
             return
         self._write_workbench_log("Readiness check finished.")
+        for line in readiness_log_lines(self.resources.dependencies):
+            self._write_workbench_log(line)
         self.dependency_check_button.setEnabled(True)
         self.dependency_check_button.setText("Refresh readiness")
         missing = [item.name for item in self.resources.dependencies if item.required and not item.ready]
