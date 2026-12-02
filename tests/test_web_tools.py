@@ -19,6 +19,8 @@ import unittest
 from unittest import mock
 import zipfile
 
+from media_manglers.cli import main as cli_main
+from media_manglers.contracts import CommandEnvelope, read_json_file, write_json_file
 from media_manglers.core import downloads, safe_write, web_tools
 from media_manglers.core.user_folders import WORKBENCH_LOCALAPPDATA_ENV
 from media_manglers_workbench.dependencies import (
@@ -293,6 +295,36 @@ class HeldUpdateTests(_Base):
 class _ShortBudget(safe_write.StepBudget):
     def __init__(self) -> None:
         super().__init__(per_file=1.0, per_step=2.0)
+
+
+class HelperCommandTests(_Base):
+    """``Video Mangler.ps1`` asks the ``web-tools-folder`` helper command where Media Manglers' own yt-dlp and Deno
+    are, so the add-ons path keeps its one source. The command is run through the helper's own entry point."""
+
+    def _ask(self) -> tuple[int, dict]:
+        request = Path(self.temp.name) / "web-tools-folder.request.json"
+        result = Path(self.temp.name) / "web-tools-folder.result.json"
+        write_json_file(request, CommandEnvelope(payload={}).to_dict())
+        code = cli_main(["web-tools-folder", "--request-file", str(request), "--result-file", str(result)])
+        return code, read_json_file(result)
+
+    def test_before_any_download_it_names_the_tools_folder_and_no_program(self) -> None:
+        code, result = self._ask()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(Path(result["data"]["folder"]), web_tools.tools_folder())
+        self.assertTrue(Path(result["data"]["folder"]).is_relative_to(Path(self.temp.name)),
+                        "it follows the data override, so it never names the real add-ons folder here")
+        self.assertEqual((result["data"]["ytdlp"], result["data"]["deno"]), ("", ""))
+        self.assertFalse(web_tools.tools_folder().exists(), "asking creates nothing")
+
+    def test_it_names_each_program_only_once_that_program_is_there(self) -> None:
+        own = self._old_copy()
+        code, result = self._ask()
+        self.assertEqual(code, 0, result)
+        self.assertEqual(Path(result["data"]["ytdlp"]), own)
+        self.assertEqual(result["data"]["deno"], "", "Deno is not there yet")
+        web_tools.tool_path("deno").write_bytes(b"MZ deno")
+        self.assertEqual(Path(self._ask()[1]["data"]["deno"]), web_tools.tool_path("deno"))
 
 
 class LookupOrderTests(unittest.TestCase):
