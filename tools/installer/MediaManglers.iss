@@ -124,6 +124,13 @@ Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\docs"
 Type: filesandordirs; Name: "{app}\licenses"
 Type: filesandordirs; Name: "{app}\glossaries"
+; Inno Setup's own temporary copies (is-*.tmp) that an update cut short left beside the program, for example when
+; another program (an antivirus scan) held a file Setup was replacing. Only Setup names files this way.
+Type: files; Name: "{app}\is-*.tmp"
+
+[UninstallDelete]
+; The same leftovers, so that uninstalling leaves no program folder behind.
+Type: files; Name: "{app}\is-*.tmp"
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

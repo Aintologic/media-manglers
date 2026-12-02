@@ -183,6 +183,13 @@ class InstallerScriptTests(unittest.TestCase):
         self.assertIn("ignoreversion", files)
         self.assertIn("recursesubdirs", files)
 
+    def test_setups_own_leftovers_from_a_cut_off_update_are_removed_by_the_next_run_and_by_uninstall(self) -> None:
+        # Wave I-C, run 7 in Windows Sandbox: an update stopped by a held file left Inno Setup's temporary copy of the
+        # new program (is-XXXXXXXXXX.tmp) beside the old one, and neither the repair nor the uninstaller removed it.
+        leftovers = r'(?m)^Type:\s*files;\s*Name:\s*"\{app\}\\is-\*\.tmp"\s*$'
+        self.assertRegex(_setup_section("InstallDelete"), leftovers)
+        self.assertRegex(_setup_section("UninstallDelete"), leftovers)
+
     def test_an_older_installer_refuses_in_one_sentence(self) -> None:
         self.assertIn("'A newer version of Media Manglers (' + Installed + ') is already installed; this installer "
                       "has the older version ' + ThisVersion + ' and will not replace it.'", ISS)
