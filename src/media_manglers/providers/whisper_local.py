@@ -36,6 +36,7 @@ from media_manglers.core.sparse_narration import (
     write_pcm_chunk,
 )
 from media_manglers.core.transcripts import write_transcript_files
+from media_manglers.core import whisper_fit
 from media_manglers.core.whisper_models import ModelNotApproved
 from media_manglers.core.whisper_runtime import build_runtime_plan
 
@@ -839,20 +840,33 @@ def transcribe_from_request(payload: dict[str, Any]) -> dict[str, Any]:
         if runtime_probe["error"]:
             _log(f"[PY] Runtime probe notes: {runtime_probe['error']}")
         set_progress("importing_whisper", "Importing Whisper runtime")
-        result, device, fp16, gpu_error = _run_transcription(
-            audio_path=audio_path,
-            model_name=model_name,
-            language_code=language_code,
-            task_name=task_name,
-            prefer_gpu=prefer_gpu,
-            initial_prompt=initial_prompt,
-            narration_speech_mode=narration_speech_mode,
-            audit_dir=output_dir,
-            progress_callback=set_progress,
-            keep_short_reactions=keep_short_reactions,
-            report_work_units=progress_work_units,
-            ffmpeg_exe=ffmpeg_exe,
-        )
+        # Wave I-C: the memory free before the model loads, so a transcript that runs out of memory says how much
+        # there was, which model needed more, and which one fits, instead of the library's own error.
+        memory = whisper_fit.memory_status()
+        if memory is not None:
+            _log(f"[PY] Memory before loading {model_name}: {memory.free_mb} MB Windows can still promise programs; "
+                 f"{memory.available_mb} MB of the {memory.total_mb} MB of memory free.")
+        try:
+            result, device, fp16, gpu_error = _run_transcription(
+                audio_path=audio_path,
+                model_name=model_name,
+                language_code=language_code,
+                task_name=task_name,
+                prefer_gpu=prefer_gpu,
+                initial_prompt=initial_prompt,
+                narration_speech_mode=narration_speech_mode,
+                audit_dir=output_dir,
+                progress_callback=set_progress,
+                keep_short_reactions=keep_short_reactions,
+                report_work_units=progress_work_units,
+                ffmpeg_exe=ffmpeg_exe,
+            )
+        except Exception as exc:
+            if whisper_fit.is_out_of_memory(exc) and not isinstance(exc, whisper_fit.WhisperOutOfMemory):
+                _log(f"[PY] Out of memory: {type(exc).__name__}: {exc}")
+                raise whisper_fit.WhisperOutOfMemory(whisper_fit.out_of_memory_text(
+                    model_name, memory.free_mb if memory is not None else None)) from exc
+            raise
         if gpu_error:
             progress_state["gpu_error"] = gpu_error
         set_progress("writing_outputs", "Writing transcript files", device)

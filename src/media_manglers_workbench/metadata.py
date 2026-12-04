@@ -348,10 +348,13 @@ SETTING_METADATA: tuple[SettingMetadata, ...] = (
         "Whisper model",
         "Essential Settings",
         (WORKFLOW_FULL_REVIEW, WORKFLOW_TRANSCRIPT_ONLY, WORKFLOW_CODEX_EVIDENCE, WORKFLOW_REVIEW_NEW_VIDEOS),
-        "medium",
+        "small",
         "choice",
-        "Local Whisper model for transcription. Medium is a practical GUI default; larger models can be slower on CPU-only machines.",
-        allowed_values=("small", "medium", "large"),
+        "Local Whisper model for transcription. At first launch Media Manglers picks the largest that fits this PC's "
+        "memory (without a graphics card, at most small): base.en understands English only and needs the least memory; "
+        "small and medium understand every language. Medium needs about 8.9 GB of free memory and takes about twice as "
+        "long as small on a CPU; Start says so when a model does not fit.",
+        allowed_values=("base.en", "small", "medium", "large"),
     ),
     SettingMetadata(
         "whisper_device",

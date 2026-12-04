@@ -68,7 +68,7 @@ from media_manglers.core import (
     review_orchestration,
 )
 from media_manglers.core import app_cache, app_locks, inbox_move, inbox_records, recording_records, safe_write, speech_facts
-from media_manglers.core import speech_setup
+from media_manglers.core import speech_setup, web_tools, whisper_fit, whisper_models
 from .track_roles import SETTING_KEY as TRACK_ROLES_SETTING_KEY
 from media_manglers.core.recording_records import Records, import_legacy_settings
 from media_manglers.core.user_folders import recordings_drive_problem, set_recordings_folders, temporary_folder_problem
@@ -89,7 +89,7 @@ from .ai_video_editor import HOME_CARD_KEY as AI_VIDEO_EDITOR_HOME_CARD
 from .ai_video_editor import NAV_LABEL as AI_VIDEO_EDITOR_NAV_LABEL
 from .ai_video_editor import PAGE_NAME as AI_VIDEO_EDITOR_PAGE
 from .ai_video_editor import AiVideoEditorPage, AiVideoEditorSettingsPanel, cli_command, home_card_frame
-from .run_status import CANCELLED as RUN_CANCELLED, FAILED as RUN_FAILED, counts_as_warning, \
+from .run_status import CANCELLED as RUN_CANCELLED, FAILED as RUN_FAILED, PARTIAL as RUN_PARTIAL, counts_as_warning, \
     decide as decide_run_status, never_ran as run_never_ran, stage_text as run_stage_text
 from .raw_bin_page import HOME_CARD_KEY as RAW_BIN_HOME_CARD
 from .raw_bin_page import NAV_LABEL as RAW_BIN_NAV_LABEL
@@ -105,12 +105,15 @@ from .build_identity import resolve_build_identity
 from .command_builder import CommandSpec, build_workflow_command, validate_effective_command
 from .dependencies import (
     NO_BYTECODE,
+    OPEN_PAGE,
     SPEECH_ROW,
     VOICE_MODEL,
+    MODEL_DOWNLOAD_ESTIMATES,
     DependencyCheckStopped,
     DependencyPreflightResult,
     StoppableRunner,
     _end_process_tree,
+    row_buttons,
     run_dependency_preflight,
     translation_needs_argos,
 )
@@ -142,7 +145,7 @@ from .prompts import (
 )
 from .levels_service import LevelsService, parked_threads as parked_levels_threads
 from .recording_lists import held_in_settings, path_key
-from .missing_tools_notice import MissingToolsNotice
+from .missing_tools_notice import MissingToolsNotice, missing_required_tools
 # 125, 134 (Wave 8): the moment-time rule and the kind words now live beside the package readers.
 from .review_package import moment_kind_text, moment_seconds as _moment_seconds, narration_files, recording_for_source
 from .resources import DependencyStatus, RuntimeResources, discover_runtime_resources
@@ -173,6 +176,7 @@ from .settings import (
     load_settings,
     new_workbench_log_path,
     save_settings,
+    saved_setting_keys,
     starter_profile_settings,
 )
 from .tables import make_columns_resizable
@@ -180,6 +184,7 @@ from .theme import TEXT_SIZES, apply_theme, normalize_text_size, status_color, s
 from . import theme as ui_theme
 from .ui_parts import (
     FlowLayout,
+    DownloadPace,
     JobBanner,
     JobInfo,
     InlineFeedback,
@@ -299,6 +304,7 @@ DEPENDENCY_HELP_ANCHORS = {
     "ffmpeg": "ffmpeg-and-ffprobe",
     "ffprobe": "ffmpeg-and-ffprobe",
     "ytdlp": "yt-dlp-and-web-video-urls",
+    "deno": "yt-dlp-and-web-video-urls",
     "whisper": "python-whisper-and-pytorch",
     "whisper_model": "whisper-model-downloads",
     "torch": "python-whisper-and-pytorch",
@@ -412,6 +418,7 @@ TRANSIENT_PROFILE_KEYS = {
     "dependency_ffmpeg_path",
     "dependency_ffprobe_path",
     "dependency_ytdlp_path",
+    "dependency_deno_path",
     "bundled_tools_question_answered",
     "speech_setup_declined",
     "whisper_model_download_approved",
@@ -504,15 +511,39 @@ def _parse_url_lines(value: str) -> tuple[list[str], list[str]]:
     return urls, invalid
 
 
-def _operator_error_text(value: str) -> str:
+# Wave I-C: the sites whose videos need yt-dlp's JavaScript runtime (Deno). yt-dlp's EJS page names YouTube.
+_YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
+
+
+def _is_youtube_url(value: str) -> bool:
+    """True for an http(s) address on YouTube (www., m., music. and the short youtu.be form)."""
+    match = re.match(r"(?i)^https?://([^/?#]+)", str(value or "").strip())
+    if match is None:
+        return False
+    host = match.group(1).rsplit("@", 1)[-1].split(":", 1)[0].rstrip(".").casefold()
+    return any(host == name or host.endswith("." + name) for name in _YOUTUBE_HOSTS)
+
+
+def _operator_error_text(value: str, *, redact_paths: bool = True) -> str:
+    """A run's error in one line. Wave I-C: on screen (``redact_paths=False``) the reason is kept whole, paths and
+    all, so it is never cut down to "<local path>"; what leaves this PC (a bug report, the history) still hides them."""
+
     text = str(value or "").strip()
     if not text:
         return "Processing stopped without a specific error message."
-    text = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\)[^\r\n]+", "<local path>", text)
+    if redact_paths:
+        text = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\)[^\r\n]+", "<local path>", text)
     text = re.sub(r"\s+", " ", text).strip()
     if text == "<local path>":
         return "Processing failed."
     return text
+
+
+def review_model_for_this_pc(*, gpu: bool = False) -> str:
+    """Wave I-C: the review model chosen at first launch from this PC's total memory (``whisper_fit``)."""
+
+    status = whisper_fit.memory_status()
+    return whisper_fit.default_review_model(status.total_mb if status is not None else None, gpu=gpu)
 
 
 def _safe_stream_value(value: Any) -> str:
@@ -669,6 +700,8 @@ PROGRESS_STATE_LABELS: dict[str, str] = {
     "waiting": "Waiting",
     "complete_with_warnings": "Complete with warnings",
     "completed_with_problems": "Completed with problems",
+    # Wave I-C: a package finished without its transcript.
+    "partial": "Partial",
     "paused": "Paused",
 }
 
@@ -804,8 +837,10 @@ class DependencyCheckThread(QThread):
         quick_model: str = "",
         main_model: str = "",
         downloading_models: list[str] | None = None,
+        configured_deno: str = "",
     ) -> None:
         super().__init__()
+        self.configured_deno = configured_deno
         self.quick_model = quick_model
         self.main_model = main_model
         self.downloading_models = list(downloading_models or [])
@@ -836,6 +871,7 @@ class DependencyCheckThread(QThread):
                 configured_ffmpeg=self.configured_ffmpeg,
                 configured_ffprobe=self.configured_ffprobe,
                 configured_ytdlp=self.configured_ytdlp,
+                configured_deno=self.configured_deno,
                 configured_vlc=self.configured_vlc,
                 runner=self._runner,
                 translation_needs_argos=self.translation_needs_argos,
@@ -869,6 +905,8 @@ class HelperDownloadThread(QThread):
         self.payload = {**payload, "progress_file": str(progress)}
         # The latest percent the helper reported, or None while nothing is measured (the banner's moving bar).
         self.percent: int | None = None
+        # Wave I-C: the step and the bytes (or items) done of total, for the banner's time left.
+        self.step, self.done, self.total = "", 0, 0
         self._stopped = threading.Event()
         self._process: subprocess.Popen[bytes] | None = None
 
@@ -892,6 +930,8 @@ class HelperDownloadThread(QThread):
     def progress_text(self, data: dict[str, Any]) -> str:
         percent = data.get("percent")
         self.percent = int(percent) if isinstance(percent, (int, float)) else None
+        self.step = str(data.get("stage") or "")
+        self.done, self.total = int(data.get("done") or 0), int(data.get("total") or 0)
         return str(data.get("text") or "")
 
     def finished_text(self, data: dict[str, Any]) -> str:
@@ -947,8 +987,10 @@ class ModelDownloadThread(HelperDownloadThread):
         done, total = int(data.get("done") or 0), int(data.get("total") or 0)
         self.percent = 100 * done // total if total else None
         name = str(data.get("model") or "")
+        self.step, self.done, self.total = name, done, total
         amount = f"{done / 1_000_000:,.0f} MB of {total / 1_000_000:,.0f} MB" if total else f"{done / 1_000_000:,.0f} MB"
-        return f"{name}: {amount}" + (f" ({100 * done // total}%)" if total else "")
+        # Wave I-C: the percent and the time left are the banner's own numbers, beside this text.
+        return f"{name}: {amount}"
 
     def finished_text(self, data: dict[str, Any]) -> str:
         names = ", ".join(str(item.get("name")) for item in data.get("models") or [])
@@ -960,17 +1002,51 @@ class SpeechSetupThread(HelperDownloadThread):
     Media Manglers' own Python: the speech libraries (unless a Python of yours is kept), then base.en."""
 
     def __init__(self, argv: list[str], request: Path, result: Path, progress: Path, *, libraries: bool,
-                 models: list[str], repair: bool = False) -> None:
+                 models: list[str], repair: bool = False, web: list[str] | None = None) -> None:
         super().__init__(argv, request, result, progress,
-                         {"libraries": bool(libraries), "repair": bool(repair), "models": list(models)})
+                         {"libraries": bool(libraries), "repair": bool(repair), "models": list(models),
+                          "web_tools": list(web or [])})
+        self.web = list(web or [])
+        self.speech = bool(libraries or models)
 
     def finished_text(self, data: dict[str, Any]) -> str:
+        return setup_finished_text(data, speech=self.speech)
+
+
+def readiness_log_lines(dependencies: list[DependencyStatus]) -> list[str]:
+    """One Workbench-log line per readiness row once a check ends: its name, its state, where the tool was found
+    ("Bundled with Media Manglers", "Downloaded by Media Manglers", ...) and the buttons the row offers. Never a path,
+    so a log shared in a bug report names no folder of the operator's; the rows on screen still show the paths."""
+
+    lines = []
+    for item in dependencies:
+        offers = ", ".join(label for label, _kind in row_buttons(item)) or "nothing"
+        lines.append(f"Readiness: {item.name} | {item.display_status} | {item.found_by or 'not found'} | offers: {offers}")
+    return lines
+
+
+def setup_finished_text(data: dict[str, Any], *, speech: bool = True) -> str:
+    """What the shared setup's banner and Settings > Dependencies say when it ends: the speech part, then each web
+    tool (Wave I-C), with what went wrong for one that did not download, in plain words."""
+
+    parts: list[str] = []
+    if speech:
         reused = [str(item.get("name")) for item in data.get("models") or [] if item.get("reused")]
         note = f" The Whisper model {', '.join(reused)} already on this PC was used as it is." if reused else ""
         notes = (data.get("libraries") or {}).get("notes") or []
         later = (" Some older files could not be removed yet; the next setup removes them."
                  if any("not removed yet" in str(item) for item in notes) else "")
-        return "Speech recognition is set up." + note + later
+        parts.append("Speech recognition is set up." + note + later)
+    for item in (data.get("web_tools") or {}).values():
+        name = str(item.get("name") or "")
+        if item.get("ok") and item.get("already_newest"):
+            parts.append(f"{name} {item.get('tag') or ''} was already the newest; nothing was downloaded.")
+        elif item.get("ok"):
+            parts.append(f"{name} {item.get('tag') or ''} is downloaded, checked and ready.")
+        else:
+            parts.append(f"{name} was not downloaded: {item.get('error') or 'it did not finish'} Choose Download on "
+                         f"its row in Settings > Dependencies to try again.")
+    return " ".join(part.replace("  ", " ") for part in parts) or "Done."
 
 
 class AdvancedSettingsDialog(QDialog):
@@ -1149,6 +1225,12 @@ class WorkbenchWindow(QMainWindow):
         # This qualification boundary is accepted only from the current
         # launch.  Ignore any stale or hand-authored settings-file value.
         self.app_settings.pop("review_inbox_exact_source_paths", None)
+        # Wave I-C: a settings file with no Whisper model of its own (a first launch) gets the review model that fits
+        # this PC's memory; a model already saved keeps its place. The first-launch question then offers it.
+        self.model_chosen_for_pc = ""
+        if "whisper_model" not in saved_setting_keys(self.settings_path):
+            self.model_chosen_for_pc = review_model_for_this_pc()
+            self.app_settings["whisper_model"] = self.model_chosen_for_pc
         if self._history_moved():
             # Moved, or moved with the cleaning left for the next start: never written back from here. That
             # is the run history (243), Find my bug reports' two lists and its stopped run (244).
@@ -1269,6 +1351,12 @@ class WorkbenchWindow(QMainWindow):
         self.speech_setup_thread: SpeechSetupThread | None = None
         self.first_launch_questions = True
         self._speech_question_asked = False
+        # Wave I-C: the missing-tools bar waits while the first-launch question is open and its setup runs.
+        self._bar_held_for_setup = False
+        # Wave I-C: Start waits for a model download, the first-launch setup or a readiness check; the review starts
+        # by itself once it is done (or not, if a download fails). What the Start button says meanwhile.
+        self._start_after_downloads = False
+        self._start_wait_text = ""
         self.run_started_monotonic = 0.0
         self.review_inbox_diagnostics: list[str] = []
         self.run_log_lines: list[str] = []
@@ -1300,6 +1388,9 @@ class WorkbenchWindow(QMainWindow):
         self.progress_active_item = ""
         self.progress_source_queue_known = False
         self.progress_warning_count = 0
+        # Wave I-C: the recordings whose package was finished without a transcript, with the reason (the backend's
+        # MM_TRANSCRIPT_MISSING_V1 lines); the run then ends as Partial, never Failed.
+        self.progress_transcript_missing: list[dict[str, Any]] = []
         self._loading = False
         self._closing_after_smoke = False
         self.run_setting_controls: dict[str, QWidget] = {}
@@ -1497,12 +1588,17 @@ class WorkbenchWindow(QMainWindow):
         # page loses height; it is hidden unless the first readiness check of this launch finds
         # a required tool missing.
         self.missing_tools_notice = MissingToolsNotice(
-            self.open_tool_download_page, self.open_dependency_setup, content
+            self.open_tool_download_page, self.open_dependency_setup, content,
+            # Wave I-C: the bar's buttons do what the row does first (Download by Media Manglers, Repair).
+            fix=lambda key, kind: self._dependency_action(key, kind),
         )
         # Installer plan, Stage 4: the first-launch setup's job banner sits across the top of every page, below the
         # missing-tools notice when that shows, so its progress is seen wherever the operator is; the pages start below
         # it while it shows, so it never covers a page's title.
-        self.setup_banner = JobBanner(content, link_text="Open Settings > Dependencies")
+        # Wave I-C: every download (the first-launch setup, yt-dlp and Deno, a Whisper model) shows here, with its
+        # percent, size and time left, and ends in one short line: green Done, or red with the reason.
+        self.setup_banner = JobBanner(content, link_text="Open Settings > Dependencies", compact_finish=True)
+        self.download_pace = DownloadPace()
         self.setup_banner.open_requested.connect(lambda _token: self.open_dependency_setup())
         float_at_top(self.setup_banner, below=self.missing_tools_notice, reserve=content_layout)
         root.addWidget(nav)
@@ -1677,7 +1773,7 @@ class WorkbenchWindow(QMainWindow):
 
         if progress_state in {"active", "waiting", "paused", "cancelling", "cancelled", "completed", "failed"}:
             return progress_state
-        if progress_state in {"complete_with_warnings", "completed_with_problems"}:
+        if progress_state in {"complete_with_warnings", "completed_with_problems", "partial"}:
             return "attention"
         return "active"
 
@@ -3746,9 +3842,13 @@ class WorkbenchWindow(QMainWindow):
 
     def _start_review_action(self) -> Outcome:
         running_before = self.runner_thread is not None
+        self._start_wait_text = ""
         self.start_job()
         if self.runner_thread is not None and not running_before:
             return Outcome.done("Started; it shows on Queue / Progress")
+        if self._start_wait_text:
+            # Wave I-C: a download or a check runs first; the review starts by itself when it is done.
+            return Outcome.done(self._start_wait_text)
         # A refusal ("Review is not ready") is said in its own dialog.
         return Outcome.quiet()
 
@@ -5101,19 +5201,39 @@ class WorkbenchWindow(QMainWindow):
                 errors.append(
                     "The selected Whisper model has not been checked. Refresh readiness in Settings > Dependencies."
                 )
-            errors.extend(self.model_blockers([str(self.run_settings.get("whisper_model") or ""), VOICE_MODEL]))
+            # Wave I-C: a model that is missing, damaged or downloading no longer blocks Start: Start offers its
+            # download right there, or waits for it, and then starts the review.
+            errors.extend(self.model_blockers([str(self.run_settings.get("whisper_model") or ""), VOICE_MODEL],
+                                              offered_at_start=True))
             errors.extend(self.translation_choice_blockers())
         if kind == "url" and self.current_workflow == WORKFLOW_FULL_REVIEW and self.resources.preflight_complete:
             ytdlp = self._dependency_by_key("ytdlp")
             if ytdlp is None or not ytdlp.ready:
                 if ytdlp is not None and ytdlp.status == "update_recommended":
                     errors.append(
-                        "yt-dlp is too old for a dependable web-video review. Update it, then readiness will recheck automatically."
+                        "yt-dlp is too old for a dependable web-video review. Open Settings > Dependencies and choose "
+                        f"{ytdlp.action_label or 'Update'} on the yt-dlp row; readiness then rechecks by itself."
                     )
                 else:
                     errors.append(
-                        "yt-dlp needs setup before Full Review can download URLs. Open Settings > Dependencies."
+                        "yt-dlp needs setup before Full Review can download URLs. Open Settings > Dependencies and "
+                        "choose Download on the yt-dlp row."
                     )
+            # Wave I-C: YouTube answers only a yt-dlp that can run its JavaScript checks, so a YouTube address needs
+            # Deno too; other sites do not.
+            if any(_is_youtube_url(url) for url in _parse_url_lines(source)[0]):
+                deno = self._dependency_by_key("deno")
+                if deno is None or not deno.ready:
+                    if deno is not None and deno.status == "update_recommended":
+                        errors.append(
+                            "Deno is too old for YouTube's checks. Open Settings > Dependencies and choose "
+                            f"{deno.action_label or 'Update'} on the Deno (for YouTube) row."
+                        )
+                    else:
+                        errors.append(
+                            "YouTube videos need Deno. Open Settings > Dependencies and choose Download on the "
+                            "Deno (for YouTube) row."
+                        )
         if self.current_workflow == WORKFLOW_CODEX_EVIDENCE:
             if (
                 self.current_profile_metadata is not None
@@ -5496,6 +5616,9 @@ class WorkbenchWindow(QMainWindow):
     def use_recommended_settings(self, workflow: str) -> None:
         workflow = normalize_workflow(workflow)
         defaults = build_default_settings(repo_root=self.repo_root_path)
+        # Wave I-C: the recommended Whisper model is this PC's own (chosen at first launch to fit its memory, or the
+        # one saved in Settings), never the built-in default, which may not fit or may not be downloaded.
+        defaults["whisper_model"] = str(self.app_settings.get("whisper_model") or defaults.get("whisper_model") or "small")
         transient = {
             key: deepcopy(self.run_settings.get(key))
             for key in TRANSIENT_PROFILE_KEYS
@@ -5576,6 +5699,8 @@ class WorkbenchWindow(QMainWindow):
         settings["ffmpeg_path"] = self.resources.ffmpeg_exe
         settings["ffprobe_path"] = self.resources.ffprobe_exe
         settings["ytdlp_path"] = self.resources.ytdlp_exe
+        # Wave I-C: the Deno yt-dlp is pointed at for YouTube.
+        settings["deno_path"] = self.resources.deno_exe
         if str(settings.get("input_kind") or "local") == "url":
             urls, _invalid = _parse_url_lines(str(settings.get("input_path") or ""))
             settings["input_path"] = "\n".join(urls)
@@ -5612,11 +5737,15 @@ class WorkbenchWindow(QMainWindow):
             self.navigate("Review Media Inbox")
             self._refresh_review_inbox_dashboard()
             return
+        if self.runner_thread is not None:
+            return
+        if self._start_waits_for_setup():
+            return
         errors = self.validate_current_run()
         if errors:
             warn(self, "Review is not ready", "\n".join(errors))
             return
-        if self.runner_thread is not None:
+        if not self.prepare_models_for_start():
             return
         # 214: Pause and Skip on Queue / Progress for every run, as Find my bug reports has them.
         control_path = (
@@ -5672,6 +5801,163 @@ class WorkbenchWindow(QMainWindow):
         ):
             self.navigate("Queue / Progress")
         self.refresh_review_summary()
+
+    # Wave I-C: Start itself makes sure the review's Whisper model fits this PC's memory and is on this PC, so a review
+    # with every option left as it is never sends the operator to Settings and never stops at the transcript.
+
+    def _start_waits_for_setup(self) -> bool:
+        """When the first-launch setup or a readiness check is still running, Start waits for it instead of refusing:
+        the review starts by itself once it is done. True when Start waits."""
+
+        busy = []
+        if self.speech_setup_thread is not None and self._workflow_needs_local_whisper():
+            busy.append("the download of the speech-recognition files")
+        if self.dependency_check_thread is not None:
+            busy.append("the readiness check")
+        if not busy:
+            return False
+        self._start_after_downloads = True
+        self._start_wait_text = (f"Waiting for {' and '.join(busy)} to finish (the bar at the top shows how far); "
+                                 "the review starts by itself.")
+        self._write_workbench_log(f"Start waits for {' and '.join(busy)}; the review starts by itself when it is done.")
+        return True
+
+    def model_state_for_start(self, name: str) -> str:
+        """How Start finds a Whisper model: "ready", "missing", "damaged", "downloading", or "unknown" (on this PC but
+        not checked; the run checks it before use)."""
+
+        name = str(name or "").strip()
+        downloading = set(getattr(self.model_download_thread, "models", None) or []) | set(self.queued_model_downloads)
+        setup = self.speech_setup_thread
+        if setup is not None:
+            downloading |= set((getattr(setup, "payload", None) or {}).get("models") or [])
+        if name in downloading:
+            return "downloading"
+        row = next((item for item in self.resources.dependencies
+                    if item.key.startswith("whisper_model") and item.model == name), None)
+        if row is not None:
+            if row.ready:
+                return "ready"
+            if row.model_state in {"missing", "damaged"}:
+                return row.model_state
+            return "unknown"
+        # A model readiness did not check (the review's model was just changed at Start): its file in the Whisper
+        # cache, at the size Whisper published, is taken as there; the run checks it against the published file.
+        path = whisper_models.cache_dir() / f"{name}.pt"
+        size = whisper_fit.MODEL_BYTES.get(name)
+        if path.is_file():
+            return "unknown" if size is None or path.stat().st_size == size else "damaged"
+        return "missing"
+
+    def _ask_memory_choice(self, model: str, available_mb: int, suggestion: str) -> str:
+        """The question when the review's model does not fit in the memory free now: "smaller", "anyway" or
+        "cancel". The smaller model is the default. A question with a choice, like the download question beside it,
+        so not a warning box (``ui_parts.warn`` has no buttons of its own); its text goes to the log first, as a
+        warning's does, and the answer is logged by ``prepare_models_for_start``."""
+
+        title = "Not enough memory for this Whisper model"
+        text = whisper_fit.memory_short_text(model, available_mb, suggestion)
+        self._write_workbench_log(f"Question shown: {title}: {text}")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(title)
+        box.setText(text)
+        smaller = box.addButton(f"Use {suggestion}", QMessageBox.ButtonRole.AcceptRole) if suggestion else None
+        anyway = None if suggestion else box.addButton("Start anyway", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(smaller or cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return "smaller" if smaller is not None and clicked is smaller else (
+            "anyway" if anyway is not None and clicked is anyway else "cancel")
+
+    def _ask_download_and_start(self, models: list[str], review_model: str) -> bool:
+        """The one question when the review's Whisper model (or base.en) is not on this PC: its name, its size and one
+        button that downloads it and then starts the review."""
+
+        sizes = [f"{name} ({whisper_fit.download_text(name) or MODEL_DOWNLOAD_ESTIMATES.get(name, 'size unknown')})"
+                 for name in models]
+        what = " and ".join(sizes)
+        uses = []
+        if review_model in models:
+            uses.append(f"{review_model} makes the transcript")
+        if VOICE_MODEL in models and VOICE_MODEL != review_model:
+            uses.append(f"{VOICE_MODEL} finds which track is your voice")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Download the Whisper model?")
+        box.setText(
+            f"This review needs the Whisper model{'s' if len(models) > 1 else ''} {what}, which "
+            f"{'are' if len(models) > 1 else 'is'} not on this PC yet ({'; '.join(uses)}). "
+            f"{'They come' if len(models) > 1 else 'It comes'} from the Whisper model server and "
+            f"{'are' if len(models) > 1 else 'is'} checked against the file Whisper published. Download now and "
+            "start the review as soon as it is done?")
+        start = box.addButton("Download and start", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(start)
+        box.setEscapeButton(cancel)
+        box.exec()
+        return box.clickedButton() is start
+
+    def prepare_models_for_start(self) -> bool:
+        """At Start, before anything runs: a model that does not fit in the memory free now is said in one plain
+        sentence, with the largest model that fits offered instead; a model that is not on this PC is offered for
+        download right here, and the review starts by itself once it is done. True to start now."""
+
+        if not (self.resources.preflight_complete and self._workflow_needs_local_whisper()):
+            return True
+        if str(self.run_settings.get("processing_mode") or "Local") == "AI":
+            return True
+        model = str(self.run_settings.get("whisper_model") or "").strip()
+        if not model:
+            return True
+        memory = whisper_fit.memory_status()
+        if memory is not None and not whisper_fit.fits(model, memory.free_mb):
+            limit = whisper_fit.smaller_model(model)
+            suggestion = whisper_fit.largest_fitting(memory.free_mb, at_most=limit) if limit else ""
+            choice = self._ask_memory_choice(model, memory.free_mb, suggestion)
+            self._write_workbench_log(
+                f"Start: the Whisper model {model} needs about {whisper_fit.need_mb(model)} MB of free memory and "
+                f"{memory.free_mb} MB were free; "
+                + {"smaller": f"the operator chose {suggestion} instead.", "anyway": "the operator started anyway.",
+                   "cancel": "the operator cancelled."}[choice])
+            if choice == "cancel":
+                return False
+            if choice == "smaller":
+                self.run_settings["whisper_model"] = model = suggestion
+                self.refresh_review_summary()
+        needed = [name for name in dict.fromkeys([model, VOICE_MODEL])
+                  if self.model_state_for_start(name) in {"missing", "damaged", "downloading"}]
+        if not needed:
+            return True
+        fetch = [name for name in needed if self.model_state_for_start(name) in {"missing", "damaged"}]
+        if fetch:
+            if not self._ask_download_and_start(fetch, model):
+                self._write_workbench_log(f"Start: the download of the Whisper model {', '.join(fetch)} was declined.")
+                return False
+            self._write_workbench_log(f"Whisper model download approved at Start: {', '.join(fetch)}.")
+            if not self.start_model_download(fetch):
+                warn(self, "The model cannot be downloaded now", self.dependency_summary.text())
+                return False
+        self._start_after_downloads = True
+        self._start_wait_text = (f"Downloading the Whisper model {', '.join(needed)} (the bar at the top shows how "
+                                 "far); the review starts by itself when it is done.")
+        self._write_workbench_log(f"Start waits for the Whisper model {', '.join(needed)}; the review starts by itself "
+                                  "when it is done.")
+        return False
+
+    def _start_after_wait(self) -> None:
+        """The review Start waited for: it starts now that the downloads and the readiness check are done."""
+
+        if not self._start_after_downloads or self.runner_thread is not None:
+            return
+        if (self.speech_setup_thread is not None or self.model_download_thread is not None
+                or self.dependency_check_thread is not None):
+            return  # still waiting: the next of them to end calls this again
+        self._start_after_downloads = False
+        self._write_workbench_log("Start: what the review waited for is done; starting the review.")
+        self.start_job()
 
     def _launch_run(
         self,
@@ -5754,6 +6040,7 @@ class WorkbenchWindow(QMainWindow):
             self.overall_progress_bar.setValue(0)
         self.structured_progress_seen = False
         self.progress_warning_count = 0
+        self.progress_transcript_missing = []
         self.progress_completion_summary.clear()
         self.progress_completion_summary.setVisible(False)
         self.last_progress_event_monotonic = time.monotonic()
@@ -6077,6 +6364,13 @@ class WorkbenchWindow(QMainWindow):
             if isinstance(parsed, dict):
                 self.review_inbox_final_result = parsed
                 self._note_run_output(parsed)
+        elif line.startswith("MM_TRANSCRIPT_MISSING_V1 "):
+            try:
+                parsed = json.loads(line[len("MM_TRANSCRIPT_MISSING_V1 ") :])
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                self.progress_transcript_missing.append(parsed)
         if self.external_run is not None:
             listener = self.external_run.get("listener")
             if listener is not None:
@@ -6553,7 +6847,25 @@ class WorkbenchWindow(QMainWindow):
         self.stop_after_current_button.setVisible(False)
         self.stop_after_current_button.setEnabled(False)
         self.stop_after_current_button.setText("Stop after current file")
-        if result.status == "succeeded":
+        missing_transcripts = list(self.progress_transcript_missing)
+        if result.status == "succeeded" and missing_transcripts:
+            # Wave I-C: the package is finished without its transcript: Partial, with the real reason on screen.
+            reason = str(missing_transcripts[0].get("reason") or "the speech-recognition helper gave no reason.")
+            count = len(missing_transcripts)
+            self._set_progress_operator_state(
+                RUN_PARTIAL,
+                f"Partial: the review package is ready without a transcript. {reason}"[:600])
+            self.progress_heartbeat.setText(run_stage_text(RUN_PARTIAL))
+            self._set_progress_state(
+                run_stage_text(RUN_PARTIAL),
+                (f"The review video, frames, audio and package are ready, but {'the transcript is' if count == 1 else f'{count} transcripts are'} "
+                 f"missing. {reason} Use Open output or Open log below for the details."))
+            if self.overall_progress_bar.maximum() > 0:
+                self.overall_progress_bar.setValue(self.overall_progress_bar.maximum())
+            self.progress_bar.setRange(0, 1)
+            self.progress_bar.setValue(1)
+            self.progress_bar.setFormat(run_stage_text(RUN_PARTIAL))
+        elif result.status == "succeeded":
             # 213: the one status rule (run_status) for every feature.
             state = decide_run_status(succeeded=True, warnings=self.progress_warning_count)
             self._set_progress_operator_state(
@@ -6585,7 +6897,8 @@ class WorkbenchWindow(QMainWindow):
             self.progress_bar.setValue(0)
             self.progress_bar.setFormat(cancelled)
         else:
-            failure = _operator_error_text(result.error)
+            # Wave I-C: on screen the reason is kept whole (paths included); never "<local path>".
+            failure = _operator_error_text(result.error, redact_paths=False)
             completed_count = sum(
                 state == "completed" for state in self.progress_item_states.values()
             )
@@ -6609,11 +6922,11 @@ class WorkbenchWindow(QMainWindow):
             else:
                 self.progress_heartbeat.setText("Failed")
                 self._set_progress_operator_state(
-                    "failed", failure[:240]
+                    "failed", failure[:600]
                 )
                 self._set_progress_state(
                     "Failed",
-                    f"{failure} Open Technical details for the recorded log.",
+                    f"{failure} Use Open output or Open log below for the details.",
                 )
             self.progress_bar.setRange(0, 1)
             self.progress_bar.setValue(0)
@@ -6626,8 +6939,9 @@ class WorkbenchWindow(QMainWindow):
         )
         self.progress_log.appendPlainText(technical_result)
         self._write_workbench_log(technical_result)
+        partial_transcript = result.status == "succeeded" and bool(missing_transcripts)
         self._record_recent_run(
-            result, status="completed with problems" if partial else result.status
+            result, status="completed with problems" if partial or partial_transcript else result.status
         )
         external = self.external_run
         inbox_run = external is None and self._running_inbox()
@@ -9134,34 +9448,36 @@ class WorkbenchWindow(QMainWindow):
                 item.setData(Qt.ItemDataRole.UserRole, dependency.key or dependency.name)
                 item.setToolTip(value)
                 self.dependency_table.setItem(row, column, item)
-            action = None
-            if dependency.action_label:
-                action = QPushButton(dependency.action_label)
-                action.setAccessibleName(
-                    f"{dependency.action_label} for {dependency.name}"
-                )
-                action.clicked.connect(
-                    lambda checked=False, key=dependency.key: self._dependency_action(key)
-                )
-            # 188: a tool that is missing or outdated also offers its official page.
-            download = None
-            if needs_download(dependency):
-                download = QPushButton("Download")
-                download.setAccessibleName(f"Download {dependency.name}")
-                download.setToolTip(f"Open the official {dependency.name} page in your browser")
-                download.clicked.connect(
-                    lambda checked=False, key=dependency.key: self.open_tool_download_page(key)
-                )
-            if action is not None and download is not None:
+            # Wave I-C: one rule for every row's buttons (dependencies.row_buttons): its own action, then Choose path
+            # beside a fix Media Manglers makes itself, or else (188) the tool's official page while it is missing.
+            buttons: list[QPushButton] = []
+            for label, kind in row_buttons(dependency):
+                button = QPushButton(label)
+                if kind == OPEN_PAGE:
+                    button.setAccessibleName(f"Download {dependency.name}")
+                    button.setToolTip(f"Open the official {dependency.name} page in your browser")
+                    button.clicked.connect(
+                        lambda checked=False, key=dependency.key: self.open_tool_download_page(key)
+                    )
+                else:
+                    button.setAccessibleName(f"{label} for {dependency.name}")
+                    if kind == "download_tool":
+                        button.setToolTip(f"Download {dependency.name} from its official release into Media "
+                                          "Manglers' own tools folder")
+                    button.clicked.connect(
+                        lambda checked=False, key=dependency.key, kind=kind: self._dependency_action(key, kind)
+                    )
+                buttons.append(button)
+            if len(buttons) > 1:
                 cell = QWidget()
                 cell_layout = QHBoxLayout(cell)
                 cell_layout.setContentsMargins(0, 0, 0, 0)
                 cell_layout.setSpacing(4)
-                cell_layout.addWidget(action)
-                cell_layout.addWidget(download)
+                for button in buttons:
+                    cell_layout.addWidget(button)
                 self.dependency_table.setCellWidget(row, 4, cell)
-            elif action is not None or download is not None:
-                self.dependency_table.setCellWidget(row, 4, action or download)
+            elif buttons:
+                self.dependency_table.setCellWidget(row, 4, buttons[0])
             else:
                 # A row that had buttons before keeps them unless they are taken away.
                 self.dependency_table.removeCellWidget(row, 4)
@@ -9236,6 +9552,7 @@ class WorkbenchWindow(QMainWindow):
             quick_model=quick_model,
             main_model=main_model,
             downloading_models=list(getattr(self.model_download_thread, "models", None) or []),
+            configured_deno=str(self.app_settings.get("dependency_deno_path") or ""),
         )
         thread.check_ready.connect(self._dependency_check_ready)
         thread.check_failed.connect(self._dependency_check_failed)
@@ -9254,6 +9571,7 @@ class WorkbenchWindow(QMainWindow):
         self.resources.ffmpeg_exe = result.ffmpeg_exe
         self.resources.ffprobe_exe = result.ffprobe_exe
         self.resources.ytdlp_exe = result.ytdlp_exe
+        self.resources.deno_exe = result.deno_exe
         self.resources.python_candidates = result.python_candidates
         self.resources.preflight_complete = True
         self.resources.last_dependency_check = result.checked_at
@@ -9261,7 +9579,21 @@ class WorkbenchWindow(QMainWindow):
         # path always means one the operator chose; paths saved before keep working as chosen.
         self.refresh_dependency_status()
         self.refresh_review_summary()
-        self.missing_tools_notice.show_once(self.resources.dependencies)
+        self.repick_model_for_graphics_card()
+        # Wave I-C: while the one first-launch question is open and the setup it starts runs, the bar does not bring up
+        # what that setup is about to fetch (yt-dlp, Deno); it is decided after Not now, or once the setup has ended
+        # (so it shows only what a failed setup left). A required tool the setup cannot fetch is still said at once.
+        due = self.first_launch_question_due()
+        if due is not None and due.get("web"):
+            self._bar_held_for_setup = True
+        if self._bar_held_for_setup:
+            if missing_required_tools(self.resources.dependencies):
+                self.missing_tools_notice.show_once(self.resources.dependencies, include_optional=False)
+        else:
+            # Optional tools (yt-dlp, Deno) are brought up at start-up only until the operator said Not now to the
+            # first-launch question; their rows still offer Download.
+            self.missing_tools_notice.show_once(
+                self.resources.dependencies, include_optional=not self.app_settings.get("speech_setup_declined"))
         if self.ask_about_saved_tool_paths():
             return  # the bundled copies were chosen: the check runs again, and its result asks what follows
         # Installer plan, Stage 4: the one first-launch question, once, until speech recognition is set up or the
@@ -9355,6 +9687,8 @@ class WorkbenchWindow(QMainWindow):
             # 193: stopped because the Workbench closed; nothing resumes or navigates.
             return
         self._write_workbench_log("Readiness check finished.")
+        for line in readiness_log_lines(self.resources.dependencies):
+            self._write_workbench_log(line)
         self.dependency_check_button.setEnabled(True)
         self.dependency_check_button.setText("Refresh readiness")
         missing = [item.name for item in self.resources.dependencies if item.required and not item.ready]
@@ -9364,6 +9698,8 @@ class WorkbenchWindow(QMainWindow):
                     else "Every required tool is ready.")))
         self.refresh_dependency_status()
         self.run_availability_changed.emit()
+        if self._start_after_downloads:
+            QTimer.singleShot(0, self._start_after_wait)
         if self.review_inbox_process_after_dependency_check:
             QTimer.singleShot(
                 0, self._resume_review_inbox_after_dependency_check
@@ -9470,15 +9806,22 @@ class WorkbenchWindow(QMainWindow):
             f"Copied: {command}. Paste it into a terminal to install; the Workbench does not run it."
         )
 
-    def _dependency_action(self, key: str) -> None:
+    def _dependency_action(self, key: str, kind: str = "") -> None:
         dependency = next(
             (item for item in self.resources.dependencies if item.key == key),
             None,
         )
         if dependency is None:
             return
+        if kind and kind != dependency.action_kind:
+            # Wave I-C: the row's second button (Choose path beside Download, Update or Repair).
+            dependency = replace(dependency, action_kind=kind)
         if dependency.action_kind == "check":
             self.start_dependency_check()
+            return
+        if dependency.action_kind == "download_tool":
+            # Wave I-C: Media Manglers downloads yt-dlp or Deno itself; the click is the agreement.
+            self.start_web_tools_download([dependency.key])
             return
         if dependency.action_kind.startswith("choose_"):
             labels = {
@@ -9486,6 +9829,7 @@ class WorkbenchWindow(QMainWindow):
                 "choose_ffmpeg": ("Choose FFmpeg executable", "dependency_ffmpeg_path"),
                 "choose_ffprobe": ("Choose FFprobe executable", "dependency_ffprobe_path"),
                 "choose_ytdlp": ("Choose yt-dlp executable", "dependency_ytdlp_path"),
+                "choose_deno": ("Choose Deno executable", "dependency_deno_path"),
             }
             title, setting_key = labels[dependency.action_kind]
             path, _ = QFileDialog.getOpenFileName(
@@ -9522,8 +9866,11 @@ class WorkbenchWindow(QMainWindow):
             return
         guidance = {
             "repair_app": (
-                "Use a complete Media Manglers application folder containing Video Mangler.ps1 and "
-                "python-core\\src\\media_manglers. Re-extract or reinstall the same candidate, then choose Refresh readiness."
+                "Part of Media Manglers' own program folder is missing or damaged (another program may have removed "
+                "or quarantined a file). To put it back: if you installed Media Manglers, run the same Media Manglers "
+                "installer again; if you use the portable ZIP, extract the ZIP again into a new folder and start it "
+                "from there. Your settings, library and recordings are not touched either way. Then choose Refresh "
+                "readiness."
             ),
             "install_guide": (
                 "Install or repair this component only in the Python/runtime you intend Media Manglers to use. "
@@ -10089,13 +10436,14 @@ class WorkbenchWindow(QMainWindow):
         argv = cli_command(self._download_runner(), "whisper-model-download", request, result).argv
         thread = ModelDownloadThread(argv, request, result, work / "progress.json", models)
         names = ", ".join(models)
-        thread.progress_changed.connect(lambda text: self.dependency_check_banner.show_job(JobInfo(
-            token="model-download", title=f"Downloading the Whisper model {names}", state="active", detail=text)))
+        # Wave I-C: on the banner across the top of every page, not only on Settings > Dependencies, with the percent,
+        # the size and the time left.
+        thread.progress_changed.connect(lambda text, worker=thread: self._show_model_download(text, worker))
         thread.download_finished.connect(lambda ok, message, folder=work: self._model_download_finished(
             ok, message, folder))
         thread.finished.connect(lambda worker=thread: self._model_download_stopped(worker))
         self.model_download_thread = thread
-        self.dependency_check_banner.show_job(JobInfo(
+        self.setup_banner.show_job(JobInfo(
             token="model-download", title=f"Downloading the Whisper model {names}", state="active",
             detail="Approved by you; checked against the file Whisper published before it is used"))
         self.dependency_summary.setText(f"Downloading the Whisper model {names}. You can keep working meanwhile.")
@@ -10103,12 +10451,23 @@ class WorkbenchWindow(QMainWindow):
         thread.start()
         return True
 
+    def _show_model_download(self, text: str, worker: ModelDownloadThread) -> None:
+        self.setup_banner.show_job(JobInfo(
+            token="model-download", title=f"Downloading the Whisper model {text}", state="active",
+            percent=worker.percent,
+            time_left=self.download_pace.update(f"model:{worker.step}", worker.done, worker.total)))
+
     def _model_download_finished(self, ok: bool, message: str, work: Path) -> None:
-        self.dependency_check_banner.show_job(JobInfo(
-            token="model-download", title="Whisper model download", state="completed" if ok else "attention",
-            detail=message))
+        names = ", ".join(getattr(self.model_download_thread, "models", None) or [])
+        self.setup_banner.show_job(JobInfo(
+            token="model-download", title=f"Whisper model {names}".strip() if names else "Whisper model download",
+            state="completed" if ok else "failed", detail=message))
         self.dependency_summary.setText(message)
         self._write_workbench_log(f"Whisper model download {'finished' if ok else 'failed'}: {message}")
+        if not ok and getattr(self, "_start_after_downloads", False):
+            # Wave I-C: the review Start waited for does not start; the red line says why.
+            self._start_after_downloads = False
+            self._write_workbench_log("Start: the review did not start because the model download failed.")
         try:
             safe_write.remove_disposable_tree(work, within=work.parent)
         except OSError:
@@ -10156,12 +10515,19 @@ class WorkbenchWindow(QMainWindow):
             return self.resources
         return SimpleNamespace(python_exe=python, backend_source_root=self.resources.backend_source_root)
 
+    def missing_web_tools(self) -> list[str]:
+        """Wave I-C: the web-video tools (yt-dlp, Deno) that are not on this PC, from their readiness rows."""
+
+        return [key for key in web_tools.ORDER
+                if (row := self._dependency_by_key(key)) is not None and row.status == "needs_setup"
+                and row.action_kind == "download_tool"]
+
     def speech_setup_needs(self) -> dict[str, Any] | None:
         """What the first-launch setup would fetch now, from the readiness rows: {"libraries": bool, "repair": bool,
-        "models": [...], "bytes": int, "yours": bool}. ``yours`` is True when a Python of the operator's is in use
-        (it has its own speech libraries). None when nothing is missing, or when this copy has no setup of its own (a
-        run from the source). A damaged base.en is not here: it is never replaced without its own approval
-        (Stage 3)."""
+        "models": [...], "web": [...], "bytes": int, "yours": bool}. ``yours`` is True when a Python of the operator's
+        is in use (it has its own speech libraries); ``web`` names the web-video tools that are missing (Wave I-C).
+        None when nothing is missing, or when this copy has no setup of its own (a run from the source). A damaged
+        base.en is not here: it is never replaced without its own approval (Stage 3)."""
 
         row = self._dependency_by_key(SPEECH_ROW)
         if row is None or not self.private_python():
@@ -10170,32 +10536,75 @@ class WorkbenchWindow(QMainWindow):
         voice = next((item for item in self.resources.dependencies
                       if item.key.startswith("whisper_model") and item.model == VOICE_MODEL), None)
         models = [VOICE_MODEL] if voice is not None and voice.model_state == "missing" else []
-        if not libraries and not models:
+        # Wave I-C: the review model chosen for this PC's memory at this first launch comes in the same question, so
+        # a review with every option left as it is never stops for a model that is not on the PC.
+        review = str(getattr(self, "model_chosen_for_pc", "") or "")
+        review_row = next((item for item in self.resources.dependencies
+                           if item.key.startswith("whisper_model") and item.model == review), None) if review else None
+        if review and review != VOICE_MODEL and review_row is not None and review_row.model_state == "missing":
+            models.append(review)
+        web = self.missing_web_tools()
+        if not libraries and not models and not web:
             return None
         lock = speech_setup.read_lock(Path(self.resources.bundled_dir).parent)
-        size = (lock.total_bytes if libraries and lock is not None else 0) + (
-            speech_setup.VOICE_MODEL_BYTES if models else 0)
-        return {"libraries": libraries, "repair": libraries and row.model_state == "damaged", "models": models,
-                "bytes": size, "yours": row.found_by == FOUND_ON_PC}
+        size = (lock.total_bytes if libraries and lock is not None else 0) + sum(
+            whisper_fit.MODEL_BYTES.get(name, speech_setup.VOICE_MODEL_BYTES if name == VOICE_MODEL else 0)
+            for name in models)
+        needs = {"libraries": libraries, "repair": libraries and row.model_state == "damaged", "models": models,
+                 "web": web, "bytes": size, "web_bytes": web_tools.estimate_bytes(web),
+                 "yours": row.found_by == FOUND_ON_PC}
+        if review and (review in models or (review == VOICE_MODEL and models)):
+            memory = whisper_fit.memory_status()
+            needs["review_model"] = review
+            needs["memory_text"] = f"{round(memory.total_mb / 1024)} GB" if memory is not None else ""
+        return needs
 
     @staticmethod
     def speech_setup_question(needs: dict[str, Any]) -> str:
-        """The one question, in the words of the installer plan; only what is missing is named."""
+        """The one question, in the words of the installer plan; only what is missing is named. Wave I-C: the
+        web-video tools are part of the same question, never a second one."""
 
+        web = list(needs.get("web") or [])
+        web_text = ""
+        if web:
+            many = len(web) > 1
+            web_text = (f"{web_tools.names(web)} (about {int(needs.get('web_bytes') or 0) / 1_000_000:,.0f} MB from "
+                        f"{'their' if many else 'its'} official GitHub release{'s' if many else ''}), for reviews of "
+                        "web videos such as YouTube")
+        also = (f" It also needs {web_text}; {'they go' if len(web) > 1 else 'it goes'} into Media Manglers' own "
+                "tools folder in your user folder, not on PATH." if web_text else "")
+        # Wave I-C: the review model chosen for this PC, named with its size and why it was chosen.
+        review = str(needs.get("review_model") or "")
+        memory = str(needs.get("memory_text") or "")
+        fit = f", chosen to fit this PC's {memory} of memory" if memory else ", chosen to fit this PC's memory"
+        review_text = (f" This includes the Whisper model {review} ({whisper_fit.download_text(review)}) that makes "
+                       f"your reviews' transcripts{fit}." if review else "")
         if needs.get("libraries"):
             sources = ("the Python Package Index and the Whisper model server" if needs.get("models")
                        else "the Python Package Index")
             again = " (again: the copy in your user folder no longer loads)" if needs.get("repair") else ""
             return (f"Media Manglers needs speech-recognition files to make transcripts{again}: about "
-                    f"{int(needs.get('bytes') or 0) / 1_000_000_000:.2f} GB from {sources}. They are saved in your "
-                    "user folder, not in the program folder. Download now?")
-        models = ", ".join(str(name) for name in needs.get("models") or [])
-        yours = (" Your own Python is used for transcripts and has its own speech libraries, so nothing else is "
-                 "downloaded." if needs.get("yours") else "")
-        return (f"Media Manglers needs the Whisper model {models} (about "
-                f"{int(needs.get('bytes') or 0) / 1_000_000:,.0f} MB) to find which track is your voice.{yours} It "
-                "comes from the Whisper model server and is saved in the Whisper model cache in your user folder. "
-                "Download now?")
+                    f"{int(needs.get('bytes') or 0) / 1_000_000_000:.2f} GB from {sources}.{review_text} They are "
+                    f"saved in your user folder, not in the program folder.{also} Download now?")
+        if needs.get("models"):
+            names = [str(name) for name in needs.get("models") or []]
+            yours = (" Your own Python is used for transcripts and has its own speech libraries, so nothing else is "
+                     "downloaded for them." if needs.get("yours") else "")
+            size = f"{int(needs.get('bytes') or 0) / 1_000_000:,.0f} MB"
+            if review and review != VOICE_MODEL and len(names) > 1:
+                return (f"Media Manglers needs the Whisper models {' and '.join(names)} (about {size}): {VOICE_MODEL} "
+                        f"finds which track is your voice, and {review} makes your reviews' transcripts{fit}.{yours} "
+                        "They come from the Whisper model server and are saved in the Whisper model cache in your user "
+                        f"folder.{also} Download now?")
+            purpose = ("to find which track is your voice and to make your reviews' transcripts" + fit
+                       if review == VOICE_MODEL else "to make your reviews' transcripts" + fit
+                       if review and names == [review] else "to find which track is your voice")
+            return (f"Media Manglers needs the Whisper model {', '.join(names)} (about {size}) {purpose}.{yours} It "
+                    f"comes from the Whisper model server and is saved in the Whisper model cache in your user "
+                    f"folder.{also} Download now?")
+        return (f"Media Manglers needs {web_text}. {'They are' if len(web) > 1 else 'It is'} saved in Media Manglers' "
+                "own tools folder in your user folder, not on PATH, and nothing else on your PC is changed. Download "
+                "now?")
 
     def _ask_speech_setup(self, text: str) -> bool:
         """The question itself: True for Download, False for Not now (or the window closed). Not now is the default,
@@ -10203,7 +10612,11 @@ class WorkbenchWindow(QMainWindow):
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Set up speech recognition?")
+        # Wave I-C: the one question may also (or only) be about the web-video tools; its title says what it asks.
+        speech = "speech-recognition" in text or "Whisper model" in text
+        web = "official GitHub release" in text
+        box.setWindowTitle("Set up Media Manglers?" if speech and web else "Download the web-video tools?" if web
+                           else "Set up speech recognition?")
         box.setText(text)
         download = box.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
         not_now = box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
@@ -10211,6 +10624,38 @@ class WorkbenchWindow(QMainWindow):
         box.setEscapeButton(not_now)
         box.exec()
         return box.clickedButton() is download
+
+    def first_launch_question_due(self) -> dict[str, Any] | None:
+        """Wave I-C: what the one first-launch question would offer if it were asked at this start-up; None when it is
+        not asked now (asked already, declined, a download running, a launch nobody can answer, or nothing missing)."""
+
+        if (not self.first_launch_questions or self._speech_question_asked
+                or self.app_settings.get("speech_setup_declined") or self.model_download_thread is not None
+                or self.speech_setup_thread is not None):
+            return None
+        return self.speech_setup_needs()
+
+    def repick_model_for_graphics_card(self) -> bool:
+        """Wave I-C: at the first launch the review model is chosen from memory alone; once readiness finds a graphics
+        card the Python in use can run Whisper on, it may be one size larger. Once per launch, and only for the model
+        chosen at this launch. Nothing is saved or checked again here: Start checks the new model on this PC itself
+        and offers its download. True when it changed."""
+
+        if not self.model_chosen_for_pc or getattr(self, "_graphics_card_pick_done", False):
+            return False
+        self._graphics_card_pick_done = True
+        cuda = self._dependency_by_key("cuda")
+        if cuda is None or not cuda.ready:
+            return False
+        model = review_model_for_this_pc(gpu=True)
+        if model == self.model_chosen_for_pc:
+            return False
+        if str(self.run_settings.get("whisper_model") or "") == self.model_chosen_for_pc:
+            self.run_settings["whisper_model"] = model
+        self.model_chosen_for_pc = model
+        self.app_settings["whisper_model"] = model
+        self._write_workbench_log(f"Review model chosen for this PC's memory and graphics card: {model}.")
+        return True
 
     def offer_speech_setup(self, *, first_launch: bool = False) -> bool:
         """Ask the one question, and on Download start the setup. At start-up it is asked once, until speech
@@ -10233,18 +10678,27 @@ class WorkbenchWindow(QMainWindow):
             self.app_settings["speech_setup_declined"] = True
             self.save_app_settings()
             self._write_workbench_log("Speech recognition setup: Not now.")
+            if getattr(self, "_bar_held_for_setup", False):
+                # Wave I-C: the bar held back while the question was open is decided now, after Not now.
+                self._bar_held_for_setup = False
+                self.missing_tools_notice.show_once(self.resources.dependencies, include_optional=True)
             self.dependency_summary.setText(
-                "Speech recognition is not set up. Choose Set up on its row in Settings > Dependencies when you want "
-                "it; transcripts need it, and everything else works without it.")
+                "Nothing was downloaded. Choose Set up or Download on the rows in Settings > Dependencies when you "
+                "want them; transcripts need speech recognition, web videos need yt-dlp and Deno, and everything "
+                "else works without them.")
             return False
+        if not needs["libraries"] and not needs["models"]:
+            return self.start_web_tools_download(list(needs.get("web") or []))
         return self.start_speech_setup(libraries=bool(needs["libraries"]), models=list(needs["models"]),
-                                       repair=bool(needs.get("repair")), yours=bool(needs.get("yours")))
+                                       repair=bool(needs.get("repair")), yours=bool(needs.get("yours")),
+                                       web=list(needs.get("web") or []))
 
     def start_speech_setup(self, *, libraries: bool, models: list[str], repair: bool = False,
-                           yours: bool = False) -> bool:
+                           yours: bool = False, web: list[str] | None = None) -> bool:
         """Run the shared first-launch setup in Media Manglers' own Python, with its job banner across the top of
         every page; readiness is checked again when it ends. One download job runs at a time: the setup fetches
-        base.en too, so it waits for an approved model download to finish, and the other way round."""
+        base.en too, so it waits for an approved model download to finish, and the other way round. ``web`` names
+        the web-video tools the same job downloads (Wave I-C)."""
 
         if self.speech_setup_thread is not None or not self.private_python() or self.resources.backend_source_root is None:
             return False
@@ -10252,22 +10706,64 @@ class WorkbenchWindow(QMainWindow):
             self.dependency_summary.setText("A Whisper model download is running. Choose Set up again when it has "
                                             "finished.")
             return False
+        web = [key for key in (web or []) if key in web_tools.TOOLS]
         work = Path(str(self.app_settings.get("temp_folder") or default_temp_folder())) / (
             f"speech-setup-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
         request, result = work / "request.json", work / "result.json"
         argv = cli_command(self._download_runner(), "speech-setup", request, result).argv
         thread = SpeechSetupThread(argv, request, result, work / "progress.json", libraries=libraries, models=models,
-                                   repair=repair)
-        thread.progress_changed.connect(lambda text, worker=thread: self._show_speech_setup(text, worker.percent))
+                                   repair=repair, **({"web": web} if web else {}))
+        thread.progress_changed.connect(lambda text, worker=thread: self._show_speech_setup(text, worker.percent, worker))
         thread.download_finished.connect(lambda ok, message, folder=work: self._speech_setup_finished(ok, message, folder))
         thread.finished.connect(lambda worker=thread: self._speech_setup_stopped(worker))
         self.speech_setup_thread = thread
+        if getattr(self, "missing_tools_notice", None) is not None:
+            self.missing_tools_notice.drop(web)
         self._show_speech_setup("Starting: the downloads go to your user folder only", None)
         self.dependency_summary.setText("Setting up speech recognition. You can keep working meanwhile.")
         what = ("yes, set up again" if repair else "yes" if libraries
                 else "no, the Python in use has its own" if yours else "no, already set up")
         self._write_workbench_log(f"Speech recognition setup agreed and started (speech libraries: {what}; "
-                                  f"models: {', '.join(models) or 'none'}).")
+                                  f"models: {', '.join(models) or 'none'}; web tools: {', '.join(web) or 'none'}).")
+        thread.start()
+        return True
+
+    def start_web_tools_download(self, keys: list[str]) -> bool:
+        """Wave I-C: download yt-dlp and Deno (or the one of them asked for) into Media Manglers' own tools folder, as
+        the same kind of job as the first-launch setup, with its banner across the top of every page. It runs in
+        Media Manglers' own Python when this copy has one (from the source, in the Python the helpers run in); the
+        copy in use is replaced only once the new one is checked and starts. Readiness is checked again after it."""
+
+        keys = [key for key in web_tools.ORDER if key in keys]
+        if not keys:
+            return False
+        if self.speech_setup_thread is not None or self.model_download_thread is not None:
+            self.dependency_summary.setText("Another download is running now. Choose Download again when the bar at "
+                                            "the top of the window says it has finished.")
+            return False
+        runner = self._download_runner()
+        if not getattr(runner, "python_exe", "") or self.resources.backend_source_root is None:
+            self.dependency_summary.setText(
+                "The download cannot start until the Python that runs Media Manglers' helpers is ready. Fix the "
+                "Python rows, then Refresh readiness.")
+            return False
+        work = Path(str(self.app_settings.get("temp_folder") or default_temp_folder())) / (
+            f"web-tools-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        request, result = work / "request.json", work / "result.json"
+        argv = cli_command(runner, "speech-setup", request, result).argv
+        thread = SpeechSetupThread(argv, request, result, work / "progress.json", libraries=False, models=[],
+                                   web=keys)
+        thread.progress_changed.connect(lambda text, worker=thread: self._show_speech_setup(text, worker.percent, worker))
+        thread.download_finished.connect(lambda ok, message, folder=work: self._speech_setup_finished(ok, message, folder))
+        thread.finished.connect(lambda worker=thread: self._speech_setup_stopped(worker))
+        self.speech_setup_thread = thread
+        if getattr(self, "missing_tools_notice", None) is not None:
+            self.missing_tools_notice.drop(keys)
+        names = web_tools.names(keys)
+        self._show_speech_setup(f"Downloading {names} from {'their' if len(keys) > 1 else 'its'} official release",
+                                None)
+        self.dependency_summary.setText(f"Downloading {names}. You can keep working meanwhile.")
+        self._write_workbench_log(f"Web tools download started: {names}.")
         thread.start()
         return True
 
@@ -10284,16 +10780,29 @@ class WorkbenchWindow(QMainWindow):
         return ["Speech recognition is not set up yet, so transcripts cannot be made. Open Settings > Dependencies "
                 "and choose Set up on its row."]
 
-    def _show_speech_setup(self, text: str, percent: int | None) -> None:
+    def _show_speech_setup(self, text: str, percent: int | None, worker: HelperDownloadThread | None = None) -> None:
+        pace = getattr(self, "download_pace", None)
+        time_left = (pace.update(f"setup:{worker.step}", worker.done, worker.total)
+                     if worker is not None and pace is not None else "")
         self.setup_banner.show_job(JobInfo(token=self.SPEECH_SETUP_TOKEN, title=text or self.SPEECH_SETUP_TITLE,
-                                           state="active", percent=percent))
+                                           state="active", percent=percent, time_left=time_left))
 
     def _speech_setup_finished(self, ok: bool, message: str, work: Path) -> None:
-        self.setup_banner.show_job(JobInfo(token=self.SPEECH_SETUP_TOKEN, title=self.SPEECH_SETUP_TITLE,
-                                           state="completed" if ok else "attention", detail=message))
+        worker = self.speech_setup_thread
+        speech = bool(getattr(worker, "speech", True))
+        title = self.SPEECH_SETUP_TITLE if speech else "Web video tools"
+        # Wave I-C: one short line when it ends: green Done (it goes by itself), or red with the reason.
+        self.setup_banner.show_job(JobInfo(token=self.SPEECH_SETUP_TOKEN, title=title,
+                                           state="completed" if ok else "failed", detail=message))
+        # The bar held back while the setup ran is decided by the readiness check that follows (Wave I-C).
+        self._bar_held_for_setup = False
         self.dependency_summary.setText(message)
-        self._write_workbench_log(f"Speech recognition setup {'finished' if ok else 'failed'}: {message}")
-        if ok:
+        self._write_workbench_log(f"{'Speech recognition setup' if speech else 'Web tools download'} "
+                                  f"{'finished' if ok else 'failed'}: {message}")
+        if not ok and getattr(self, "_start_after_downloads", False):
+            self._start_after_downloads = False
+            self._write_workbench_log("Start: the review did not start because the setup failed.")
+        if ok and speech:
             self.app_settings["speech_setup_declined"] = False
             self.save_app_settings()
             # M7 of the Wave I-A review: the setup fetches base.en too, so skipped recordings are listened to again.
@@ -10328,13 +10837,13 @@ class WorkbenchWindow(QMainWindow):
         real quick-pass model, worked out from that main model."""
 
         selected = str(self.run_settings.get("whisper_model") or "base.en")
-        main = str(self.app_settings.get("whisper_model") or "medium")
+        main = str(self.app_settings.get("whisper_model") or "small")
         return selected, main, editor_quick_model(self.app_settings, {"model_name": main})
 
     def run_models(self, kind: str, settings: dict[str, Any]) -> list[str]:
         """The Whisper models a feature's run loads, checked before it starts (M2 and M4 of the Wave I-A review)."""
 
-        main = str(settings.get("whisper_model") or self.app_settings.get("whisper_model") or "medium")
+        main = str(settings.get("whisper_model") or self.app_settings.get("whisper_model") or "small")
         if kind == "bug_reports":
             return [main, VOICE_MODEL]
         if kind in {"raw_scan", "raw_deep_scan"}:
@@ -10343,7 +10852,7 @@ class WorkbenchWindow(QMainWindow):
             return [main, VOICE_MODEL, editor_quick_model(self.app_settings, {"model_name": main})]
         return []
 
-    def model_blockers(self, models: list[str]) -> list[str]:
+    def model_blockers(self, models: list[str], *, offered_at_start: bool = False) -> list[str]:
         """Installer plan, Stage 3: why each of ``models`` cannot be used yet, from its readiness row: missing or not
         matching the file Whisper published, downloading now, or (once readiness has run) not checked at all. A row
         that could not be checked blocks nothing here; its run's own check refuses a bad model in the same words."""
@@ -10357,6 +10866,8 @@ class WorkbenchWindow(QMainWindow):
             if not name:
                 continue
             if name in downloading:
+                if offered_at_start:
+                    continue  # Wave I-C: Start waits for it and then starts the review
                 # M8 of the Wave I-A review: nothing reads a model while its approved download puts it in place.
                 reasons.append(f"Whisper model {name}: it is downloading now. Start again when the download has "
                                "finished.")
@@ -10364,6 +10875,8 @@ class WorkbenchWindow(QMainWindow):
             row = next((item for item in self.resources.dependencies
                         if item.key.startswith("whisper_model") and item.model == name), None)
             if row is None:
+                if offered_at_start:
+                    continue  # Wave I-C: Start checks it on disk itself
                 if checked_models and getattr(self.resources, "preflight_complete", True):
                     # M2: a model this run loads that readiness never checked (the setting changed since).
                     reasons.append(f"Whisper model {name}: not checked yet. Open Settings > Dependencies and choose "
@@ -10371,6 +10884,8 @@ class WorkbenchWindow(QMainWindow):
                 continue
             if row.ready or row.status in {"not_checked", "checking", "info"}:
                 continue
+            if offered_at_start and row.model_state in {"missing", "damaged"}:
+                continue  # Wave I-C: Start offers its download right there
             reasons.append(f"Whisper model {name}: {row.detail} Open Settings > Dependencies to approve it.")
         return reasons
 

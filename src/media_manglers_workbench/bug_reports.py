@@ -358,7 +358,7 @@ def build_bug_report_settings(
     # real local folder, so the local package is all the agent needs.
     settings["evidence_handoff_mode"] = "Local"
     settings["evidence_repo_map_path"] = str(app_settings.get("evidence_repo_map_path") or "")
-    settings["whisper_model"] = str(app_settings.get("whisper_model") or "medium")
+    settings["whisper_model"] = str(app_settings.get("whisper_model") or "small")
     settings["whisper_device"] = str(app_settings.get("whisper_device") or "Auto")
     settings["open_output_in_explorer"] = False
     # The usual microphone track is only a tie-breaker, and 264 makes it each recording's own: the backend asks
@@ -1350,6 +1350,7 @@ class BugReportsPage(QWidget):
         settings["ffmpeg_path"] = resources.ffmpeg_exe
         settings["ffprobe_path"] = resources.ffprobe_exe
         settings["ytdlp_path"] = resources.ytdlp_exe
+        settings["deno_path"] = getattr(resources, "deno_exe", "")
         # 114/115: skip/pause requests reach the backend through this file.
         settings["run_control_path"] = str(self.run_folder / "run-control.json")
         self.run_settings = settings
@@ -1680,7 +1681,7 @@ class BugReportsPage(QWidget):
         self._render_working_table()
 
     def _refresh_whisper_notice(self) -> None:
-        notice = whisper_notice(self.stdout_lines, str(self.host.app_settings.get("whisper_model") or "medium"))
+        notice = whisper_notice(self.stdout_lines, str(self.host.app_settings.get("whisper_model") or "small"))
         self.whisper_notice.setText(notice)
         self.whisper_notice.setVisible(bool(notice))
 

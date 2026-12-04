@@ -193,6 +193,17 @@ copy, which it requires to match the last commit), and every packaged file,
 including inside ZIP files and the PyInstaller executable's compressed archive,
 where the frozen app's own code lives.
 
+For a built release (the packaged folder, the portable ZIP), add
+`--zip-contents` to `paths` or `publish`. In that mode a ZIP file is read
+through its members, unpacked, together with its archive comment and each
+member's comment and extra field, and a PyInstaller executable through the
+pieces of its archive and the program bytes around it. The raw compressed bytes
+themselves are not read as text: compressed data is close to random, so a large
+package always holds some byte run that looks like a path or an address by
+chance. Everything that unpacks is still read in full. An installer built with
+Inno Setup cannot be unpacked by the check; the release build proves instead
+that it holds exactly the scanned packaged folder (see `tools/installer`).
+
 ## What it does not catch
 
 - Text inside pictures (screenshots): check those by eye or with OCR before

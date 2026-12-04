@@ -1397,7 +1397,11 @@ class ReviewMediaInboxWorkbenchTests(unittest.TestCase):
         )
 
         resources.dependencies = [
-            DependencyStatus("synthetic backend", "ready")
+            DependencyStatus("synthetic backend", "ready"),
+            # Wave I-C: Start offers the download of a Whisper model that is not on this PC (in a question); here the
+            # review model and the voice model are.
+            DependencyStatus("Whisper model: small", "ready", key="whisper_model", model="small"),
+            DependencyStatus("Whisper model: base.en", "ready", key="whisper_model_voice", model="base.en"),
         ]
         resources.preflight_complete = True
         dependency_worker = SimpleNamespace(deleteLater=lambda: None)

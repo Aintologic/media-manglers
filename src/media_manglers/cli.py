@@ -42,6 +42,7 @@ from .core import (
     voice_track,
     whisper_models,
     cross_track_check,
+    web_tools,
 )
 from .providers import argos_local, hybrid_text, whisper_local
 
@@ -226,6 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         "whisper-models",
         "whisper-model-download",
         "speech-setup",
+        "web-tools-folder",
     ):
         command = subparsers.add_parser(
             name,
@@ -235,11 +237,12 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--result-file", required=True)
 
     # Installer plan, Stage 2: new file steps for programs that are not Python (the uninstaller's
-    # "file-step remove-addons"), through the one shared helper.
+    # "file-step remove-addons" and, Stage 6, "file-step remove-data"), through the one shared helper.
     file_step = subparsers.add_parser(FILE_STEP, help="Run a new file step through the shared safe file helper.")
-    file_step.add_argument("action", choices=("remove-addons", "run"))
+    file_step.add_argument("action", choices=("remove-addons", "remove-data", "run"))
     file_step.add_argument("--request-file", default="")
     file_step.add_argument("--result-file", default="")
+    file_step.add_argument("--message-file", default="")
 
     return parser
 
@@ -249,18 +252,24 @@ FILE_STEP = "file-step"
 
 def _file_step(args: argparse.Namespace) -> int:
     """0 when the step succeeded; 2 when another program still holds a file; 1 for any other refusal. The result
-    goes to ``--result-file``, or to standard output as one line of JSON."""
+    goes to ``--result-file``, or to standard output as one line of JSON; ``--message-file`` gets it in plain words,
+    one line each (UTF-8), for the uninstaller to show. ``remove-data`` succeeds only when nothing was left."""
 
     code = 0
     try:
         if args.action == "remove-addons":
             data = file_steps.remove_addons()
+        elif args.action == "remove-data":
+            data = file_steps.remove_data()
+            left = list(data.get("left") or [])
+            if left:
+                code = 2 if any(item.get("holders") for item in left) else 1
         else:
             if not args.request_file:
                 raise ValueError("file-step run needs --request-file with the steps to carry out.")
             payload = read_json_file(args.request_file).get("payload") or {}
             data = {"steps": file_steps.run_steps(list(payload.get("steps") or []))}
-        result = CommandResult(ok=True, data=data, error="")
+        result = CommandResult(ok=code == 0, data=data, error="")
     except safe_write.FileInUse as exc:
         code = 2
         result = CommandResult(ok=False, data={"holders": file_steps.holder_data(exc)}, error=str(exc))
@@ -271,6 +280,9 @@ def _file_step(args: argparse.Namespace) -> int:
         write_json_file(args.result_file, result.to_dict())
     else:
         print(json.dumps(result.to_dict(), ensure_ascii=False), flush=True)
+    if args.message_file:
+        lines = file_steps.message_lines(args.action, result.ok, result.data, result.error)
+        safe_write.write_text(Path(args.message_file), "\n".join(lines) + "\n")
     return code
 
 
@@ -354,6 +366,8 @@ def _build_handlers() -> dict[str, Handler]:
         # Installer plan, Stage 4: the shared first-launch setup the operator agreed to (speech libraries for our
         # own Python, then base.en through the approval path), run in our own Python.
         "speech-setup": speech_setup.setup_from_request,
+        # Wave I-C: where the yt-dlp and Deno Media Manglers downloaded are, for the scripts.
+        "web-tools-folder": web_tools.folder_from_request,
     }
 
 

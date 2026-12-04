@@ -21,7 +21,8 @@ Examples include:
 
 - FFmpeg for media processing
 - Whisper for local transcription and some local translation paths
-- yt-dlp for supported remote media downloads and metadata retrieval
+- yt-dlp for supported remote media downloads and metadata retrieval, with
+  Deno, the JavaScript runtime yt-dlp needs for YouTube
 - Argos Translate for free local translation to non-English targets
 - OpenAI for optional cloud translation when you configure an API key
 
@@ -102,10 +103,10 @@ VideoManglerWorkbench.exe.
 
 Media Manglers' own tools, in the runtime folder of the packaged Workbench:
 
-6. FFmpeg n8.1.3-27-g8dca1586f4 (the 8.1 branch), as built by the
+6. FFmpeg n8.1.3-1018-g945159fc5b (the 8.1 branch), as built by the
    FFmpeg-Builds project: the win64 gpl-shared build from release
-   autobuild-2026-10-31-12-59, file
-   ffmpeg-n8.1.3-27-g8dca1586f4-win64-gpl-shared-8.1.zip. The programs
+   autobuild-2026-11-30-12-45, file
+   ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-shared-8.1.zip. The programs
    ffmpeg.exe and ffprobe.exe and the libraries beside them are in
    runtime\ffmpeg\bin, unchanged; ffplay is left out.
    - Licence: the build as a whole is under the GNU General Public License,
@@ -119,12 +120,10 @@ Media Manglers' own tools, in the runtime folder of the packaged Workbench:
      them, for as long as that release is offered. runtime\ffmpeg\README.txt
      says the same. The pin list it is built from is in
      tools\installer\ffmpeg-source-pins.json in this repository.
-   - Known problem with this particular build, found by checking its sources:
-     it links libzvbi, two of whose files are licensed GPL-2.0-only, into a
-     GPL-3.0-or-later build, and those two licences cannot be combined. The
-     FFmpeg-Builds project stopped building libzvbi into its GPL builds a week
-     later. This build is therefore used for testing only, and is replaced by a
-     later build without libzvbi before any release.
+   - libzvbi is not part of this build. Two of its files are licensed
+     GPL-2.0-only, which cannot be combined with GPL-3.0-or-later, so the
+     FFmpeg-Builds project stopped building it into its GPL builds on
+     7 November 2026; this build is configured with --disable-libzvbi.
 
 7. Python 3.12.10, the embeddable package for 64-bit Windows, in
    runtime\python: our own Python, which runs the helpers and Whisper. Same
@@ -145,6 +144,15 @@ Media Manglers' own tools, in the runtime folder of the packaged Workbench:
    - truststore 0.10.5, which has Windows check the certificate of every
      download. Licence: MIT. Text: licenses\truststore-MIT.txt. Source:
      https://github.com/sethmlarson/truststore
+
+In the installer edition only:
+
+10. Inno Setup 7.1.1: the installer (Setup) and its uninstaller (unins000.exe
+    in the program folder) are built with Inno Setup, which is copyright (C)
+    1997-2026 Jordan Russell, portions copyright (C) 2000-2026 Martijn Laan,
+    https://jrsoftware.org/. Media Manglers was installed with Inno Setup.
+    - Licence: the Inno Setup License. Text: licenses\InnoSetup-LICENSE.txt.
+    - Source: https://github.com/jrsoftware/issrc (tag is-7_1_1).
 
 Downloaded on your PC, not shipped
 ----------------------------------
@@ -172,6 +180,25 @@ The exact files and checksums are in tools\installer\speech-lock.json:
 Whisper models (base.en at first launch, any other only after you approve it)
 are downloaded from OpenAI's model server into the Whisper model cache in your
 user folder. Licence: MIT.
+
+For web videos (Full Review of a web address), after you agree at first launch
+or choose Download or Update on the tool's row in Settings > Dependencies,
+Media Manglers downloads two programs from their publishers' own GitHub
+releases into its tools folder in your user profile
+(%LOCALAPPDATA%\MediaManglers\addons\tools). Each is checked against the
+SHA-256 checksum its publisher published for that release before it is used.
+Nothing is put on PATH, and a copy you installed yourself is never changed.
+Media Manglers does not distribute them:
+
+- yt-dlp (the official Windows program yt-dlp.exe, newest release), which
+  downloads the video. yt-dlp's own code is released under the Unlicense
+  (public domain); the Windows program also contains parts under the GNU
+  General Public License version 3 or later, so the program as a whole is
+  GPLv3+. Its licence texts are in the THIRD_PARTY_LICENSES.txt file of its
+  source repository. Source: https://github.com/yt-dlp/yt-dlp
+- Deno (deno.exe, from the newest deno-x86_64-pc-windows-msvc.zip release),
+  the JavaScript runtime yt-dlp uses to answer YouTube's checks. Licence: MIT.
+  Source: https://github.com/denoland/deno
 
 Replacing the LGPL libraries:
 

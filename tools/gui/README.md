@@ -99,6 +99,25 @@ Before smoke launch, the wrapper also checks every bundled PySide6 and shiboken6
 
 Use `-DryRun` to inspect the selected deployment command without building. Use `-SmokeTest` to launch the packaged executable offscreen, once, from fresh settings, and require a clean exit within 30 seconds; a launch still running then is recorded (what was running, the app's log, where each thread was waiting) and fails the build (159). `-Clean` removes both the prior output and project-scoped build runtime; omit it for normal repeat builds.
 
+## Building the two editions: the portable ZIP and the installer
+
+`tools\installer\Build-MediaManglersRelease.ps1` turns the packaged folder above into both Windows editions (installer plan, Stage 6). It runs the Workbench build itself (or reuses `dist\` built from the same commit with `-SkipWorkbenchBuild`), copies that one folder to a stage folder, and makes from it:
+
+- the build-only file list (the SHA-256 of every file; never shipped);
+- the portable ZIP, read back and checked member by member against that list;
+- the per-user installer, compiled by Inno Setup 7.1.1 from `tools\installer\MediaManglers.iss`. Inno's own compile manifest must match the build-only list, which proves the installer holds exactly the files that were scanned;
+- `SHA256SUMS.txt`, written last, from the exact files in `upload\`, then every file read again and confirmed.
+
+The privacy check runs over the stage folder and the ZIP in its ZIP contents mode (`--zip-contents`, see `tools\privacy\README.md`), and over the installer script as it is compiled. The two signing steps are in place and switched off (`-Sign` stops with a plain message until a signing certificate exists).
+
+Inno Setup is pinned in `tools\installer\build-tools.lock.json`: the installer's SHA-256, and the SHA-256 of every compiler file the build uses. The build never installs it. Unpack the pinned installer in Inno's own portable mode (`/PORTABLE=1`, which writes no uninstaller, registry entries or shortcuts), on a throwaway PC or in Windows Sandbox, and pass that folder with `-InnoSetupDir`:
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\installer\Build-MediaManglersRelease.ps1 -InnoSetupDir <folder> -ValidationLabel <label-with-no-spaces>
+```
+
+A tree with changes is refused unless `-AllowDirty` is given. A build that is not for public release (a FFmpeg publish blocker in `components.lock.json`, a DIRTY tree, a test build stamped with another version by `-TestVersion`, or a clean build marked for testing only by `-TestOnly`) says "Test build - not for public release" in the installer's title and in both file names. The build publishes nothing; the release steps, the hand test and the pre-publish privacy check come after it.
+
 ## What the package redistributes (138)
 
 The package hands out third-party binaries, so their notices travel with it:
@@ -106,7 +125,8 @@ The package hands out third-party binaries, so their notices travel with it:
 - Qt for Python (PySide6/Shiboken) and the Qt libraries and plugins it carries, under the LGPL-3.0;
 - the FFmpeg libraries inside Qt Multimedia (`avcodec`, `avformat`, `avutil`, `swresample`, `swscale`), which the built-in player uses, under the LGPL-2.1 or later. These are not the `ffmpeg.exe`/`ffprobe.exe` programs the reviews use, which are the separate GPL build in `runtime\ffmpeg`;
 - the Python runtime, the Mesa software OpenGL that Qt ships, and the PyInstaller bootloader;
-- in `runtime`: FFmpeg 8.1 (GPL-3.0-or-later), Python 3.12.10, the Microsoft C++ runtime, openai-whisper and truststore.
+- in `runtime`: FFmpeg 8.1 (GPL-3.0-or-later), Python 3.12.10, the Microsoft C++ runtime, openai-whisper and truststore;
+- in the installer edition only: Inno Setup's Setup and uninstaller (the Inno Setup License, `licenses\InnoSetup-LICENSE.txt`).
 
 `THIRD_PARTY_NOTICES.txt` names each one with its version, licence, licence text and source, and says how a recipient replaces the LGPL libraries: the one-folder layout keeps every Qt and FFmpeg library a separate file under `_internal\PySide6` and `_internal\shiboken6`. The licence texts are copied into the package's `licenses` folder from `licenses\` in the repository, plus the Python runtime's `LICENSE.txt` and PyInstaller's `COPYING.txt` from the build runtime. The build fails if a text or a notice entry is missing, if the notice does not name the bundled PySide6 version, or if the package ships an FFmpeg library the notice does not list.
 

@@ -3,9 +3,15 @@
 ## Download and open the Workbench
 
 1. Open the [Media Manglers releases page](https://github.com/Aintologic/media-manglers/releases).
-2. Download `VideoManglerWorkbench-vX.Y.Z-windows-x64.zip` and extract the entire folder.
-3. Launch `VideoManglerWorkbench.exe` from that folder. Do not copy only the
-   executable away from its Help, engine, and runtime sidecars.
+2. Download either edition. The portable ZIP: extract the entire folder. The
+   installer (from v0.12.0): run it; it installs for your Windows account only,
+   with no administrator rights, and adds a Start menu entry and a desktop
+   shortcut named **Video Mangler Workbench**. To update, run the newer
+   installer; to repair, run the same one again; to uninstall, use Settings >
+   Apps (your settings and library are kept unless you tick **Also remove my
+   settings and library**).
+3. Launch `VideoManglerWorkbench.exe` from that folder, or the shortcut. Do not
+   copy only the executable away from its Help, engine, and runtime sidecars.
 4. Let the Workbench check readiness automatically. Open **Settings >
    Dependencies** only when it names a repair or update action.
 5. When a copy that comes with its own tools starts for the first time, it asks

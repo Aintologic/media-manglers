@@ -175,6 +175,8 @@ def _base_argv(settings: Mapping[str, Any], powershell_exe: str) -> list[str]:
     _add_value(argv, "FFmpegPath", settings.get("ffmpeg_path"))
     _add_value(argv, "FFprobePath", settings.get("ffprobe_path"))
     _add_value(argv, "YtDlpPath", settings.get("ytdlp_path"))
+    # Wave I-C: the JavaScript runtime yt-dlp needs for YouTube.
+    _add_value(argv, "DenoPath", settings.get("deno_path"))
     return argv
 
 

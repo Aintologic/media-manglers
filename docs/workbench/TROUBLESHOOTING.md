@@ -72,7 +72,9 @@ software, change PATH, download a model, or open media.
 ### Media Manglers helpers
 
 Re-extract the complete application folder when the packaged helper or Python
-sidecar is missing. Do not copy one executable out by itself.
+sidecar is missing. Do not copy one executable out by itself. For the installed
+edition, run the same installer again: that repairs it, and your settings,
+library and downloads are kept.
 
 ### Windows PowerShell
 
@@ -88,10 +90,17 @@ yourself. See [Getting a missing tool](DEPENDENCIES_SETUP.md#getting-a-missing-t
 
 ### yt-dlp and web-video URLs
 
-Full Review needs a current yt-dlp build for URL sources. If readiness says the
-installed build is old, follow the update guidance and refresh readiness before
-retrying. Provider errors such as HTTP 403 are shown against the failed URL;
-other queued URLs continue when possible.
+Full Review needs a current yt-dlp for URL sources, and YouTube addresses also
+need Deno, the JavaScript runtime yt-dlp uses for YouTube's checks. If either
+row says **Needs setup**, choose **Download** on it: Media Manglers downloads
+the official program from its publisher's GitHub release into its own tools
+folder and checks it against the published checksum. If readiness says yt-dlp
+is old, choose **Update** on its row; readiness then runs again by itself. If an
+update says another program is holding the old copy (often an antivirus scan),
+wait a moment and choose **Update** again: the old copy keeps working
+meanwhile. Provider errors such as HTTP 403 are shown against the failed URL;
+other queued URLs continue when possible. See
+[Web videos: yt-dlp and Deno](DEPENDENCIES_SETUP.md#web-videos-yt-dlp-and-deno).
 
 ### Python Whisper and PyTorch
 

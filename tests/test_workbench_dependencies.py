@@ -71,6 +71,8 @@ class FakeDependencyRunner:
             return subprocess.CompletedProcess(argv, 0, "ffmpeg version synthetic-7.1\n", "")
         if "yt-dlp" in name:
             return subprocess.CompletedProcess(argv, 0, "2026.07.01\n", "")
+        if name.startswith("deno"):
+            return subprocess.CompletedProcess(argv, 0, "deno 2.9.8 (stable, release, x86_64-pc-windows-msvc)\n", "")
         return subprocess.CompletedProcess(argv, 1, "", "synthetic command failure")
 
 
@@ -183,8 +185,30 @@ class WorkbenchDependencyTests(unittest.TestCase):
         )
         ytdlp = _status(result, "ytdlp")
         self.assertEqual(ytdlp.status, "update_recommended")
-        self.assertEqual(ytdlp.action_kind, "install_guide")
+        # Wave I-C: a yt-dlp the user did not choose is updated by Media Manglers itself, into its own tools folder.
+        self.assertEqual((ytdlp.action_label, ytdlp.action_kind), ("Update", "download_tool"))
         self.assertIn("update", ytdlp.detail.casefold())
+        # Its old copy still works meanwhile, so a review can still use it.
+        self.assertEqual(result.ytdlp_exe, ytdlp.path)
+
+    def test_an_old_ytdlp_the_user_chose_offers_only_an_update_guide(self) -> None:
+        class OldYtDlpRunner(FakeDependencyRunner):
+            def __call__(self, argv, timeout, env):
+                if "yt-dlp" in Path(argv[0]).name.casefold():
+                    return subprocess.CompletedProcess(argv, 0, "2026.01.01\n", "")
+                return super().__call__(argv, timeout, env)
+
+        result = run_dependency_preflight(
+            self._resources(),
+            selected_model="medium",
+            configured_ytdlp=self.ytdlp,
+            python_candidates=[self.python],
+            runner=OldYtDlpRunner({self.python: _payload()}),
+            checked_at="2026-07-16T12:00:00+00:00",
+        )
+        ytdlp = _status(result, "ytdlp")
+        self.assertEqual((ytdlp.action_label, ytdlp.action_kind), ("Update guide", "install_guide"))
+        self.assertIn("does not change it", ytdlp.detail)
 
     def test_cpu_only_is_ready_with_cuda_optional(self) -> None:
         result = self._run(

@@ -58,7 +58,8 @@ included: searchable transcripts and catalogs of whole archive folders.
   whole zip to a short folder, and run `VideoManglerWorkbench.exe`. It is a beta
   for Windows 10 and 11. The app also needs FFmpeg, Python with Whisper and, for
   web videos, yt-dlp: **Settings > Dependencies** shows what is missing and where
-  to get each one.
+  to get each one. From the next release on there are two editions that bring
+  their own tools; see [Installing Media Manglers on Windows](#installing-media-manglers-on-windows).
 - **Every feature in one guide:** the [feature guide](docs/workbench/FEATURE_GUIDE.md)
   says what each feature is for, how to start it, what you get, and its limits.
 - **Documentation:** every guide, from [getting started](docs/workbench/GETTING_STARTED.md)
@@ -68,6 +69,49 @@ included: searchable transcripts and catalogs of whole archive folders.
 - **Quality testing:** [benchmark program](docs/benchmarks/BENCHMARK_PROGRAM.md).
 - **Build it yourself:** [build and test from a fresh clone](tools/gui/README.md) on
   Windows 10 or 11.
+
+## Installing Media Manglers on Windows
+
+This describes the editions from the next release (v0.12.0) on. The current
+release, v0.11.0, is the ZIP above.
+
+There are two editions. Both include everything Media Manglers needs, so you do
+not have to install Python, FFmpeg or anything else yourself.
+
+- **Portable ZIP.** Extract it to any folder and start
+  `VideoManglerWorkbench.exe`. Nothing is installed, and nothing is written next
+  to the program. The portable edition needs no installation, but its settings
+  and downloads are kept in your Windows user profile, not in the ZIP folder, so
+  they do not travel with the folder; both editions share them.
+- **Installer.** Run the installer. It installs for your Windows account only,
+  needs no administrator rights, and adds a Start menu entry and a desktop
+  shortcut. To update, run the newer installer. To repair, run the same
+  installer again. To uninstall, use Settings > Apps.
+
+**First launch.** Media Manglers asks once before downloading its
+speech-recognition files (about 0.34 GB). They are saved in your user folder
+(`%LOCALAPPDATA%\MediaManglers\addons`). Each speech model (for example
+"medium", 1.5 GB) downloads only after you approve it. A model already in your
+Whisper cache is reused.
+
+**Tools already on your PC.** Media Manglers uses its own FFmpeg and its own
+private Python. A tool path you choose in Settings > Dependencies always wins. A
+Python you already have is used only when it can use your graphics card for
+Whisper, or has the Argos translator, and Media Manglers says so on that row.
+Media Manglers never installs or changes anything in your own Python or in other
+programs.
+
+**Your data.** Settings live in `%APPDATA%\MediaManglers\workbench`. The
+library, logs and cache live in `%LOCALAPPDATA%\MediaManglers\Workbench`. Both
+editions use the same folders, so run only one at a time. Uninstalling keeps your
+data unless you tick "Also remove my settings and library". To remove the
+portable edition, delete its folder; its downloaded speech files stay in
+`%LOCALAPPDATA%\MediaManglers\addons` until you delete them.
+
+**Windows warnings.** This release is not signed. If Windows SmartScreen says
+"Windows protected your PC", choose **More info**, then **Run anyway**. On PCs
+where Windows' Smart App Control is on, Windows may block this release;
+compatibility with Smart App Control has not been verified yet.
 
 ## Support and feedback
 
