@@ -198,9 +198,12 @@ class AiVideoEditorInventoryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         path = self.root / "settings.json"
+        # Wave I-C: the main Whisper model is saved as medium, so the quick passes' small reads "Overridden"; a first
+        # launch now picks the review model from the PC's memory (small in the tests).
         path.write_text(json.dumps({"schemaVersion": SETTINGS_SCHEMA_VERSION, "settings": {
             "log_folder": str(self.root / "logs"), "temp_folder": str(self.root / "temp"),
-            "output_folder": str(self.root / "out"), "evidence_track_roles": "1=game,2=narration"}}), encoding="utf-8")
+            "output_folder": str(self.root / "out"), "evidence_track_roles": "1=game,2=narration",
+            "whisper_model": "medium"}}), encoding="utf-8")
         self.window = WorkbenchWindow(settings_path=path, profiles_dir=self.root / "profiles",
                                       runner_factory=FakeRunner, resources=_resources())
         self.window.resize(1400, 900)

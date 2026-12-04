@@ -46,6 +46,8 @@ _STATE_KIND = {
     "complete_with_warnings": "attention",
     "completed_with_problems": "attention",
     "completed with problems": "attention",
+    # Wave I-C: a package finished without its transcript.
+    "partial": "attention",
     # 196: a recording with no narration is a correct result, not a problem.
     "no_narration": "completed",
     "no narration found": "completed",

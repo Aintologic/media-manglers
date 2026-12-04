@@ -338,6 +338,21 @@ def migrate_settings_payload(payload: dict[str, Any] | None, *, repo_root: str =
     }
 
 
+def saved_setting_keys(path: Path | None = None) -> set[str]:
+    """The settings the file on disk holds itself, before any default fills a gap: none when there is no file or it
+    cannot be read. Wave I-C: a file without ``whisper_model`` (a first launch) gets the model that fits this PC."""
+
+    settings_path = path or default_settings_path()
+    try:
+        payload = json.loads(settings_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(payload, dict):
+        return set()
+    raw = payload.get("settings") if "settings" in payload else payload
+    return {str(key) for key in raw} if isinstance(raw, dict) else set()
+
+
 def load_settings(path: Path | None = None, *, repo_root: str = "") -> dict[str, Any]:
     settings_path = path or default_settings_path()
     if not settings_path.exists():

@@ -424,12 +424,12 @@ class BugReportsPageTests(unittest.TestCase):
         page.start()
         self.app.processEvents()
         self._wait_for_results(page)
-        model = Path.home() / ".cache" / "whisper" / "medium.pt"
         notice = page.whisper_notice.text()
         self.assertTrue(page.whisper_notice.isVisibleTo(page))
         self.assertIn("graphics card", notice)
         self.assertIn("much slower", notice)
-        self.assertIn('speech model "medium" on this PC is damaged', notice)
+        # Wave I-C: the model in use is the review model, small here (tests/conftest.py).
+        self.assertIn('speech model "small" on this PC is damaged', notice)
         # L2 of the Wave I-A review: the approval route, never "rename the file so Whisper fetches a fresh copy".
         self.assertIn("approve its download in Settings > Dependencies", notice)
         self.assertNotIn("rename", notice)

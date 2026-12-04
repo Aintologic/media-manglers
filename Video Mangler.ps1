@@ -1870,6 +1870,49 @@ function Invoke-PhaseAction {
     }
 }
 
+function Get-MMTranscriptFailureReason {
+    # Wave I-C: the reason a transcript could not be made, as the operator reads it. The Whisper helper's own words
+    # (for example which model ran out of memory, how much it needs and how much was free) are kept whole; only the
+    # wrappers the backend adds around them are taken off.
+    param([string]$Message)
+
+    $reason = [string]$Message
+    foreach ($prefix in @("The Whisper helper failed: ")) {
+        while ($reason.StartsWith($prefix)) {
+            $reason = $reason.Substring($prefix.Length)
+        }
+    }
+    $reason = $reason.Trim()
+    if ([string]::IsNullOrWhiteSpace($reason)) {
+        return "The transcript could not be made, and the speech-recognition helper gave no reason."
+    }
+    return $reason
+}
+
+function Write-MMTranscriptMissingNote {
+    # Wave I-C: when the transcript could not be made, the package is still finished (proxy video, frames, audio and
+    # the AI review ZIP), with this note in its transcript folder saying plainly that the transcript is missing and why.
+    param(
+        [Parameter(Mandatory)] [string]$TranscriptFolder,
+        [Parameter(Mandatory)] [string]$Reason,
+        [string]$ModelName = ""
+    )
+
+    Ensure-Directory $TranscriptFolder
+    $notePath = Join-Path $TranscriptFolder "TRANSCRIPT_MISSING.txt"
+    $lines = @(
+        "This review package has no transcript.",
+        "",
+        "Why: $Reason",
+        "",
+        "Everything else was made: the review video, the frames, the audio and this package.",
+        "To add the transcript, start the review again with a Whisper model that fits this PC's memory.",
+        $(if (-not [string]::IsNullOrWhiteSpace($ModelName)) { "Whisper model used: $ModelName" } else { "" })
+    ) | Where-Object { $null -ne $_ }
+    [System.IO.File]::WriteAllText($notePath, (($lines -join "`r`n").TrimEnd() + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+    return $notePath
+}
+
 # 188: where each tool comes from, and its own install folders. The Workbench has the same
 # table (src\media_manglers_workbench\tool_sources.py); tests\test_tool_sources.py keeps them equal.
 # Every tool is looked for in the same order: the path given, then (FFprobe) beside the FFmpeg in use,
@@ -13754,6 +13797,8 @@ function Process-Video {
         }
     }
     $hasAudio = [bool]$preflightResult.HasAudio
+    # Wave I-C: set when the transcript could not be made; the package is then finished as Partial.
+    $transcriptMissingReason = ""
     $audioPresentText = [string]$preflightResult.AudioPresentText
     $sourceDurationSeconds = [double]$preflightResult.DurationSeconds
     $sourceVideoStream = $preflightResult.VideoStream
@@ -13968,6 +14013,11 @@ function Process-Video {
         }
         Write-Log ("Effective transcript audio source for downstream phases: {0}" -f $(if ([string]::IsNullOrWhiteSpace($transcriptSourceWav)) { "none" } else { $transcriptSourceWav }))
 
+        # Wave I-C: a transcript that cannot be made (a model that runs out of memory, a helper that fails) no longer
+        # stops the package. The proxy video, frames and audio are kept, the package and its ZIP are finished, and it
+        # is marked Partial with a note saying why. Skipping a recording (the operator's choice) still ends it at once.
+        $transcriptMissingReason = ""
+        try {
         $transcriptResult = Invoke-PhaseAction -Name "Transcript" -Detail $videoItem.Name -Action {
             Ensure-Directory $transcriptFolder
             if ($audioPhaseResult.IsAllTracks) {
@@ -14201,7 +14251,16 @@ function Process-Video {
                 Write-TranscriptSourceManifest -ManifestPath $transcriptSourceManifestPath -Payload $manifest
 
                 if ($combinedSegments.Count -eq 0) {
-                    throw ("All-track transcription failed for all selected audio tracks. Wrote partial/failure manifests to {0} and {1}." -f $allAudioTracksManifestPath, $transcriptSourceManifestPath)
+                    # Wave I-C: the manifests' places go to the log; the error itself carries the first track's real
+                    # reason (for example a model that ran out of memory), so the operator reads why, not where.
+                    Write-Log ("All-track transcription failed for all selected audio tracks. Wrote partial/failure manifests to {0} and {1}." -f $allAudioTracksManifestPath, $transcriptSourceManifestPath) "WARN"
+                    $firstTrackFailure = @($trackTranscriptItems | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.FailureReason) } | Select-Object -First 1)
+                    $firstTrackReason = if ($firstTrackFailure.Count -gt 0) { Get-MMTranscriptFailureReason -Message ([string]$firstTrackFailure[0].FailureReason) } else { "" }
+                    # A reason that already says the transcript could not be made is said once, not twice.
+                    if ($firstTrackReason.StartsWith("The transcript could not be made")) {
+                        throw $firstTrackReason
+                    }
+                    throw ("The transcript could not be made for any audio track. {0}" -f $firstTrackReason).Trim()
                 }
 
                 $resolvedDevice = if (@($trackDevices | Where-Object { $_ -eq "openai" }).Count -gt 0) {
@@ -14318,8 +14377,30 @@ function Process-Video {
             Set-TranscriptSourceMetadataStatus -MetadataPath $transcriptSourceMetadataPath -TranscriptStatus "generated"
             return $phaseTranscriptResult
         }
+        }
+        catch {
+            if ((Test-MMSkipException $_) -or $script:MMSkipRequested) {
+                throw
+            }
+            $transcriptMissingReason = Get-MMTranscriptFailureReason -Message $_.Exception.Message
+            $transcriptResult = $null
+            Write-Log ("The transcript could not be made, so this package is finished without one: {0}" -f $transcriptMissingReason) "WARN"
+            # Nothing half-written is left to look like a transcript.
+            foreach ($unfinishedTranscriptPath in @($transcriptSrt, $transcriptJson, $transcriptText)) {
+                if (-not [string]::IsNullOrWhiteSpace($unfinishedTranscriptPath) -and (Test-Path -LiteralPath $unfinishedTranscriptPath)) {
+                    Remove-Item -LiteralPath $unfinishedTranscriptPath -Force -ErrorAction SilentlyContinue
+                }
+            }
+            $null = Write-MMTranscriptMissingNote -TranscriptFolder $transcriptFolder -Reason $transcriptMissingReason -ModelName $(if ($transcriptionUsesOpenAi) { [string]$OpenAiTranscriptionModel } else { [string]$resolvedWhisperModel })
+            [void]$transcriptionFailureNotes.Add(("Transcript missing: {0}" -f $transcriptMissingReason))
+            [void]$transcriptionNextSteps.Add("Start the review again with a Whisper model that fits this PC's memory to add the transcript.")
+            Write-Host ("MM_TRANSCRIPT_MISSING_V1 " + ([ordered]@{ schema = "MM_TRANSCRIPT_MISSING_V1"; source_name = [string]$videoItem.Name; model = $(if ($transcriptionUsesOpenAi) { [string]$OpenAiTranscriptionModel } else { [string]$resolvedWhisperModel }); reason = $transcriptMissingReason } | ConvertTo-Json -Compress))
+        }
 
-        if ($transcriptResult.Device -eq "openai") {
+        if (-not [string]::IsNullOrWhiteSpace($transcriptMissingReason)) {
+            $whisperMode = "FAILED"
+        }
+        elseif ($transcriptResult.Device -eq "openai") {
             $whisperMode = "OPENAI"
         }
         elseif ($transcriptResult.Device -eq "cuda") {
@@ -14332,11 +14413,11 @@ function Process-Video {
             $whisperMode = "CPU"
         }
 
-        if ($transcriptResult.GpuError) {
+        if ($transcriptResult -and $transcriptResult.GpuError) {
             Write-Log ("[GPU->CPU] Whisper GPU fallback reason: {0}" -f $transcriptResult.GpuError) "WARN"
         }
 
-        if ($transcriptResult.Device -ne "openai" -and $transcriptResult.Device -ne "existing") {
+        if ($transcriptResult -and $transcriptResult.Device -ne "openai" -and $transcriptResult.Device -ne "existing") {
             Write-Log ("Whisper transcript completed using {0} {1}." -f (Get-ProgressDeviceTag -Device $transcriptResult.Device), $transcriptResult.Device)
         }
     }
@@ -14370,6 +14451,10 @@ function Process-Video {
     $translationNextSteps = New-Object System.Collections.Generic.List[string]
     $activeTranslationMode = [string]$TranslationProvider
     $packageStatus = "SUCCESS"
+    if (-not [string]::IsNullOrWhiteSpace($transcriptMissingReason)) {
+        # Wave I-C: finished without its transcript; Partial, never Failed, and never a run that fails.
+        $packageStatus = "PARTIAL_SUCCESS"
+    }
     $shouldFailRun = $false
     $translationStopRequested = $false
     $commentsTextPath = ""
@@ -15242,6 +15327,7 @@ function Process-Video {
         ProxyMode        = $proxyMode
         FrameMode        = $frameMode
         WhisperMode      = $whisperMode
+        TranscriptMissingReason = [string]$transcriptMissingReason
         TranscriptionPath = $transcriptionPathDetails
         DetectedLanguage = $detectedLanguage
         TranslationTargets = @($completedTargets)
@@ -20592,6 +20678,18 @@ foreach ($video in $videos) {
                 Write-Host ("Codex evidence package skipped for {0}: {1}" -f $result.SourceVideoName, $fullReviewRemoteEvidenceSkipReason) -ForegroundColor Yellow
                 Write-Log ("Codex evidence package skipped for Full Review item '{0}': {1}" -f $result.SourceVideoName, $fullReviewRemoteEvidenceSkipReason) "WARN"
             }
+            elseif (-not [string]::IsNullOrWhiteSpace([string]$result.TranscriptMissingReason)) {
+                # Wave I-C: the evidence is made from the transcript; with none, it is skipped rather than loading the
+                # same model again and failing the run.
+                $missingTranscriptEvidenceReason = "The transcript could not be made, so no ticket evidence was made from it."
+                Set-FullReviewCodexEvidenceMetadata `
+                    -ProcessedItem $result `
+                    -Requested:$true `
+                    -SelectionSource $fullReviewCodexEvidenceSelectionSource `
+                    -Status "skipped" `
+                    -SkipReason $missingTranscriptEvidenceReason
+                Write-Log ("Codex evidence package skipped for Full Review item '{0}': {1}" -f $result.SourceVideoName, $missingTranscriptEvidenceReason) "WARN"
+            }
             else {
                 try {
                     if (-not $fullReviewEvidenceRuntimePrepared) {
@@ -20851,6 +20949,9 @@ foreach ($item in $processedItems) {
     Write-Host ("  Frames:  {0}" -f $item.FrameMode)
     Write-Host ("  Trans:   {0}" -f $item.TranscriptionPath)
     Write-Host ("  Engine:  {0}" -f $item.WhisperMode)
+    if (-not [string]::IsNullOrWhiteSpace([string]$item.TranscriptMissingReason)) {
+        Write-Host ("  No transcript: {0}" -f $item.TranscriptMissingReason) -ForegroundColor Yellow
+    }
     Write-Host ("  Lang:    {0}" -f $(if ([string]::IsNullOrWhiteSpace($item.DetectedLanguage)) { "n/a" } else { $item.DetectedLanguage }))
     Write-Host ("  Xlate:   {0}" -f $(if ($item.TranslationTargets.Count -gt 0) { $item.TranslationTargets -join ", " } else { "none" }))
     Write-Host ("  Path:    {0}" -f $(if ([string]::IsNullOrWhiteSpace($item.TranslationProvider) -or $item.TranslationProvider -eq "none") { "none" } else { $item.TranslationProvider }))

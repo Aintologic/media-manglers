@@ -820,6 +820,10 @@ class WorkbenchGuiTests(unittest.TestCase):
             DependencyStatus("yt-dlp", "ready", key="ytdlp", required=False),
             # YouTube links also need Deno now (yt-dlp runs YouTube's JavaScript checks with it).
             DependencyStatus("Deno (for YouTube)", "ready", key="deno", required=False),
+            # Wave I-C: Start offers the download of a Whisper model that is not on this PC (in a question); here the
+            # review model and the voice model are.
+            DependencyStatus("Whisper model: small", "ready", key="whisper_model", model="small"),
+            DependencyStatus("Whisper model: base.en", "ready", key="whisper_model_voice", model="base.en"),
         ]
         window.use_recommended_settings("1")
         window.run_settings["input_kind"] = "url"

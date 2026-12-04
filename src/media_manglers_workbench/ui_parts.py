@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -513,6 +514,33 @@ def time_left_text(seconds: float | None) -> str:
     return f"about {hours} h {rest} min left" if rest else f"about {hours} h left"
 
 
+class DownloadPace:
+    """Wave I-C: how long a download has left, from how fast its bytes have come so far. One pace per step (a
+    download of the speech libraries, then of a model, ...): a new step starts its own count, so a fast step never
+    makes a slow one look nearly done."""
+
+    def __init__(self, *, clock: Callable[[], float] | None = None, settle_seconds: float = 2.0) -> None:
+        self._clock = clock or time.monotonic
+        self._settle = settle_seconds
+        self._step = ""
+        self._start_time = 0.0
+        self._start_done = 0
+
+    def update(self, step: str, done: int, total: int) -> str:
+        """'about 2 min left' for ``done`` of ``total`` in ``step``; '' until the pace is known (or nothing to count)."""
+
+        now = self._clock()
+        done, total = max(0, int(done or 0)), max(0, int(total or 0))
+        if step != self._step or done < self._start_done:
+            self._step, self._start_time, self._start_done = step, now, done
+            return ""
+        elapsed = now - self._start_time
+        moved = done - self._start_done
+        if not total or elapsed < self._settle or moved <= 0:
+            return ""
+        return time_left_text((total - done) / (moved / elapsed))
+
+
 def work_done_text(completed: int, total: int, unit: str = "") -> str:
     """How far a job has got, in what it counts (224, Wave B2a; 272 reuses it): "04:12 of 22:30" for
     seconds of a recording, "12.0 GB of 54.0 GB" for bytes, "3 of 5" for items."""
@@ -551,12 +579,15 @@ class JobBanner(QFrame):
     open_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None, *, link_text: str = OPEN_IN_PROGRESS,
-                 done_seconds: float = 6.0) -> None:
+                 done_seconds: float = 6.0, compact_finish: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("jobBanner")
         self.setAccessibleName("Job")
         self.info: JobInfo | None = None
         self.done_seconds = done_seconds
+        # Wave I-C: a download banner closes into one short line when its job ends: green "Done: ..." that goes by
+        # itself, or red "Failed: ..." with the reason, which stays until dismissed. No bar is left behind.
+        self.compact_finish = compact_finish
         self._origin: str | None = None
         layout = QHBoxLayout(self)
         layout.setContentsMargins(theme.px(16), theme.px(10), theme.px(16), theme.px(10))
@@ -621,6 +652,7 @@ class JobBanner(QFrame):
         if info.running:
             self._timer.stop()
             self.title_label.setText(info.title)
+            self.bar.setVisible(True)
             state = "active"
             if info.percent is None:
                 self.bar.setRange(0, 0)
@@ -640,7 +672,8 @@ class JobBanner(QFrame):
             self.title_label.setText(f"{heading}: {info.title}")
             self.bar.setRange(0, 100)
             self.bar.setValue(100 if state == "completed" else 0)
-            self.numbers_label.setText(info.detail)
+            self.bar.setVisible(not self.compact_finish)
+            self.numbers_label.setText("" if self.compact_finish and state == "completed" else info.detail)
             self.dismiss_button.setVisible(True)
             if not same_finished:
                 self._timer.stop()

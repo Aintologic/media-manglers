@@ -146,8 +146,10 @@ class MissingToolsNotice(QFrame):
             text = (f"Missing: {listed}. Reviews cannot start until {'they are' if many else 'it is'} installed; "
                     "everything else still works.")
         else:
-            text = (f"Not set up yet: {listed}. Web-video reviews need {'them' if many else 'it'}; everything else "
-                    "works without them.")
+            # Wave I-C: one word for the tools named, both times: "them" for two, "it" for one.
+            pronoun = "them" if many else "it"
+            text = (f"Not set up yet: {listed}. Web-video reviews need {pronoun}; everything else works without "
+                    f"{pronoun}.")
         self.message.setText(text)
         self.message.setToolTip(text)
         for item in missing:
@@ -167,6 +169,21 @@ class MissingToolsNotice(QFrame):
             self._downloads.addWidget(button)
             self.download_buttons[item.key] = button
         self._set_severity(severity)
+
+    def drop(self, keys: Iterable[str]) -> None:
+        """Wave I-C: a download of these tools has started (the first-launch setup, or a row's Download), so the bar
+        no longer offers them: its buttons for them go, and with none left the bar goes too. A later readiness check
+        says what is still missing."""
+
+        keys = {str(key) for key in keys}
+        if self.isHidden() or not keys:
+            return
+        for key in [key for key in self.download_buttons if key in keys]:
+            button = self.download_buttons.pop(key)
+            self._downloads.removeWidget(button)
+            button.deleteLater()
+        if not self.download_buttons:
+            self.hide()
 
     def _settings_clicked(self) -> None:
         self.hide()
