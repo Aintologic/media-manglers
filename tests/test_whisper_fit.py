@@ -11,6 +11,8 @@ from pathlib import Path
 import sys
 import unittest
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
@@ -140,6 +142,15 @@ class MeasuredSandboxTests(unittest.TestCase):
 
 
 class MemoryStatusTests(unittest.TestCase):
+    def test_in_the_suite_start_sees_room_for_every_model(self) -> None:
+        # The suite gives every test a PC where each model fits (conftest), so no test's review depends on the memory
+        # free on the PC running the suite. Wave I-C: a review test failed while a Windows Sandbox was open beside it.
+        status = whisper_fit.memory_status()
+        assert status is not None
+        for model in whisper_fit.REVIEW_MODELS:
+            self.assertTrue(whisper_fit.fits(model, status.free_mb), model)
+
+    @pytest.mark.real_memory
     def test_this_pc_reports_its_memory(self) -> None:
         status = whisper_fit.memory_status()
         self.assertIsNotNone(status)

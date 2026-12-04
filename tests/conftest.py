@@ -103,6 +103,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "inbox_moved: the test's library holds the Inbox's records (the one-time move is done; 224)")
     config.addinivalue_line(
         "markers", "start_questions: the test opens Start's real Whisper model questions and answers them (Wave I-C)")
+    config.addinivalue_line(
+        "markers", "real_memory: the test reads this PC's real memory, not the roomy PC the suite gives Start (Wave I-C)")
 
 
 @pytest.fixture(autouse=True)
@@ -157,6 +159,23 @@ def _review_model_does_not_follow_this_pc(monkeypatch: pytest.MonkeyPatch):
     app = sys.modules.get("media_manglers_workbench.app")
     if app is not None:
         monkeypatch.setattr(app, "review_model_for_this_pc", lambda *, gpu=False: "small")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _start_sees_a_pc_with_room_for_every_model(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Wave I-C: Start compares the Whisper model with the memory free on the PC running it. On a test PC that is
+    busy (a Windows Sandbox open beside the suite, say) that left a test's review asking the memory question, and
+    the test failed for a reason that had nothing to do with it. In every test the PC has 32 GB with 24 GB free and
+    40 GB that Windows can still promise, so every model fits. A test of the memory rules sets its own figures (its
+    own patch wins); a test of the real reading is marked ``real_memory``."""
+
+    whisper_fit = sys.modules.get("media_manglers.core.whisper_fit")
+    if whisper_fit is None or request.node.get_closest_marker("real_memory") is not None:
+        yield
+        return
+    roomy = whisper_fit.MemoryStatus(32768, 24576, 49152, 40960)
+    monkeypatch.setattr(whisper_fit, "memory_status", lambda: roomy)
     yield
 
 
