@@ -65,7 +65,7 @@ project overview, return to the [Media Manglers README](../README.md).
   included with command-line handoffs.
 - [Technical Reference](workbench/TECHNICAL_REFERENCE.md) — Find implementation
   and diagnostic details kept outside beginner pages.
-- [v0.11.0 release notes](release-notes/RELEASE_NOTES_v0.11.0.txt) — Review the
+- [v0.12.0 release notes](release-notes/RELEASE_NOTES_v0.12.0.txt) — Review the
   current release scope and operator changes.
 - [All GitHub releases](https://github.com/Aintologic/media-manglers/releases)
   — Published versions and downloadable assets.
