@@ -142,6 +142,22 @@ def addons_root() -> Path:
     return base / APP_FOLDER / ADDONS_FOLDER
 
 
+WORKBENCH_APPDATA_ENV = "MEDIA_MANGLERS_WORKBENCH_APPDATA"
+
+
+def data_folders() -> list[Path]:
+    """The two folders that hold the user's settings and library, and the only ones the uninstaller's "Also remove my
+    settings and library" moves to the Recycle Bin (installer plan, Stage 6): ``%APPDATA%\\MediaManglers`` (settings,
+    profiles, privacy masks) and ``%LOCALAPPDATA%\\MediaManglers`` (the library, logs and cache; the add-ons in it are
+    removed first). Recordings, outputs and the Whisper model cache are never in either. The Workbench's own test
+    overrides move both, the same way they move the settings file and the add-ons."""
+
+    roaming = os.environ.get(WORKBENCH_APPDATA_ENV, "").strip()
+    local = os.environ.get(WORKBENCH_LOCALAPPDATA_ENV, "").strip()
+    return [(Path(roaming) if roaming else settings_root()) / APP_FOLDER,
+            (Path(local) if local else local_data_root()) / APP_FOLDER]
+
+
 def temp_root() -> Path:
     """The operating system's temp folder, for short-lived scratch files."""
 
@@ -220,7 +236,7 @@ def workbench_settings_file() -> Path:
     tests' and the build's own folder), otherwise in the per-user settings folder. Read only by core
     (220, 226)."""
 
-    override = os.environ.get("MEDIA_MANGLERS_WORKBENCH_APPDATA", "").strip()
+    override = os.environ.get(WORKBENCH_APPDATA_ENV, "").strip()
     base = Path(override) if override else settings_root()
     return base / APP_FOLDER / "workbench" / "settings.json"
 

@@ -101,6 +101,10 @@ def _no_windows_left_behind():
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "inbox_moved: the test's library holds the Inbox's records (the one-time move is done; 224)")
+    config.addinivalue_line(
+        "markers", "start_questions: the test opens Start's real Whisper model questions and answers them (Wave I-C)")
+    config.addinivalue_line(
+        "markers", "real_memory: the test reads this PC's real memory, not the roomy PC the suite gives Start (Wave I-C)")
 
 
 @pytest.fixture(autouse=True)
@@ -142,6 +146,58 @@ def _test_scratch_is_not_this_repository(monkeypatch: pytest.MonkeyPatch):
         return found
 
     monkeypatch.setattr(review_relocation, "_repository_ancestor", ancestor)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _review_model_does_not_follow_this_pc(monkeypatch: pytest.MonkeyPatch):
+    """Wave I-C: a Workbench started with no Whisper model saved takes the review model that fits the PC's memory
+    (base.en on a small one). The suite runs on PCs with different memory, so in every test that choice is small,
+    what a PC with 8 GB or more gets. The Workbench module is not imported here; a test that starts no Workbench
+    never loads it. Tests of the choice itself patch it, or call the function they imported, themselves."""
+
+    app = sys.modules.get("media_manglers_workbench.app")
+    if app is not None:
+        monkeypatch.setattr(app, "review_model_for_this_pc", lambda *, gpu=False: "small")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _start_sees_a_pc_with_room_for_every_model(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Wave I-C: Start compares the Whisper model with the memory free on the PC running it. On a test PC that is
+    busy (a Windows Sandbox open beside the suite, say) that left a test's review asking the memory question, and
+    the test failed for a reason that had nothing to do with it. In every test the PC has 32 GB with 24 GB free and
+    40 GB that Windows can still promise, so every model fits. A test of the memory rules sets its own figures (its
+    own patch wins); a test of the real reading is marked ``real_memory``."""
+
+    whisper_fit = sys.modules.get("media_manglers.core.whisper_fit")
+    if whisper_fit is None or request.node.get_closest_marker("real_memory") is not None:
+        yield
+        return
+    roomy = whisper_fit.MemoryStatus(32768, 24576, 49152, 40960)
+    monkeypatch.setattr(whisper_fit, "memory_status", lambda: roomy)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _start_questions_never_wait(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Wave I-C: Start asks before a review when its Whisper model does not fit in the memory free or is not on the
+    PC. Offscreen nobody answers, so a test that reached one of those questions waited for ever, and so did the
+    whole suite. In tests the questions fail at once, saying why, unless the test answers them itself (by replacing
+    them on its window) or is marked ``start_questions`` to open the real box."""
+
+    app = sys.modules.get("media_manglers_workbench.app")
+    if app is None or request.node.get_closest_marker("start_questions") is not None:
+        yield
+        return
+
+    def refuse(self, *args, **kwargs):
+        raise AssertionError("Start asked about the Whisper model (not on this PC, or too large for the memory free). "
+                             "Give the test's readiness result ready Whisper model rows, or answer the question in "
+                             "the test.")
+
+    for name in ("_ask_download_and_start", "_ask_memory_choice"):
+        monkeypatch.setattr(app.WorkbenchWindow, name, refuse)
     yield
 
 

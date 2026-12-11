@@ -357,7 +357,11 @@ class ApprovedDownloadTests(ModelCase):
         QApplication.processEvents()
         self.assertTrue(thread.wait(5000))
         QApplication.processEvents()
-        self.assertTrue(any("medium" in text and "50%" in text for text in seen), seen)
+        # Wave I-C: the text says the model and its size; the percent (and the time left) are the banner's own
+        # numbers beside it, from the thread's percent.
+        self.assertTrue(any(text.startswith("medium: ") and " of " in text for text in seen), seen)
+        self.assertEqual(thread.percent, 50)
+        self.assertEqual((thread.step, thread.done, thread.total), ("medium", 50, 100))
         self.assertEqual(finished, [(True, "Downloaded and checked: medium.")])
 
 

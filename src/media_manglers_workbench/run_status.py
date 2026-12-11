@@ -13,6 +13,8 @@ import re
 COMPLETED = "completed"
 COMPLETED_WITH_WARNINGS = "complete_with_warnings"
 COMPLETED_WITH_PROBLEMS = "completed_with_problems"
+# Wave I-C: a package finished without one of its parts (its transcript), which the backend marks PARTIAL_SUCCESS.
+PARTIAL = "partial"
 FAILED = "failed"
 CANCELLED = "cancelled"
 
@@ -20,6 +22,7 @@ STAGE_TEXT = {
     COMPLETED: "Complete",
     COMPLETED_WITH_WARNINGS: "Complete with warnings",
     COMPLETED_WITH_PROBLEMS: "Completed with problems",
+    PARTIAL: "Partial",
     FAILED: "Failed",
     CANCELLED: "Cancelled",
 }

@@ -7,6 +7,9 @@ folder. The lookup order is the same everywhere: the path the user chose, then (
 beside the FFmpeg in use, then Media Manglers' own copy, then PATH, then those folders. There are no
 folders from one machine. Nothing here downloads, installs or changes anything.
 
+yt-dlp and Deno (web video, Wave I-C) are not shipped but downloaded by Media Manglers itself into its own tools
+folder (``web_tools.tools_folder()``); their copy there comes after the path the user chose and before PATH.
+
 The scripts carry the same table and order in PowerShell (`Get-ToolSource` and
 `Resolve-ExecutablePath` in `Video Mangler.ps1`); `tests/test_tool_sources.py` keeps them equal.
 """
@@ -36,6 +39,9 @@ class ToolSource:
     # Where Media Manglers' own copy sits, below the packaged application folder's runtime folder;
     # "" for a tool it does not ship.
     bundled: str = ""
+    # Wave I-C: the file name of the copy Media Manglers downloads itself into its own tools folder
+    # (``web_tools.tools_folder()``); "" for a tool it does not download.
+    downloaded: str = ""
 
     @property
     def winget_command(self) -> str:
@@ -85,6 +91,17 @@ TOOL_SOURCES: dict[str, ToolSource] = {
             ("yt-dlp.exe", "yt-dlp"),
             _links("yt-dlp.exe")
             + ((_WINGET_PACKAGES[0], rf"{_WINGET_PACKAGES[1]}\yt-dlp.yt-dlp_*\yt-dlp.exe"),),
+            downloaded="yt-dlp.exe",
+        ),
+        ToolSource(
+            "deno",
+            "Deno",
+            "https://docs.deno.com/runtime/getting_started/installation/",
+            "DenoLand.Deno",
+            ("deno.exe", "deno"),
+            _links("deno.exe")
+            + ((_WINGET_PACKAGES[0], rf"{_WINGET_PACKAGES[1]}\DenoLand.Deno_*\deno.exe"),),
+            downloaded="deno.exe",
         ),
         ToolSource(
             "python",
@@ -135,13 +152,18 @@ def tool_source(key: str) -> ToolSource | None:
 DOWNLOAD_STATES = frozenset({"needs_setup", "missing", "update_recommended", "optional"})
 
 
+# Row actions Media Manglers carries out itself: such a row never also sends the operator to a tool's install page.
+OWN_FIXES = frozenset({"speech_setup", "download_tool", "repair_app"})
+
+
 def needs_download(dependency: object) -> bool:
     # Installer plan, Stage 4: a row whose way out is Media Manglers' own Set up never also sends the operator to a
-    # tool's install page (pip instructions for another Python).
+    # tool's install page (pip instructions for another Python). Wave I-C: nor one whose way out is Media Manglers'
+    # own Download (yt-dlp, Deno) or a repair of its own copy.
     return (
         str(getattr(dependency, "key", "") or "") in TOOL_SOURCES
         and str(getattr(dependency, "status", "") or "") in DOWNLOAD_STATES
-        and str(getattr(dependency, "action_kind", "") or "") != "speech_setup"
+        and str(getattr(dependency, "action_kind", "") or "") not in OWN_FIXES
     )
 
 
@@ -246,19 +268,31 @@ def _version_order(path: str) -> list[tuple[int, object]]:
     ]
 
 
+def downloaded_tool(key: str, downloaded_dir: str | os.PathLike[str] | None) -> str:
+    """Where Media Manglers' own downloaded copy of ``key`` would sit in ``downloaded_dir``; "" for a tool it does not
+    download."""
+
+    source = TOOL_SOURCES.get(key)
+    if not downloaded_dir or source is None or not source.downloaded:
+        return ""
+    return str(Path(downloaded_dir) / source.downloaded)
+
+
 def find_tool(
     key: str,
     chosen: str = "",
     *,
     beside: str = "",
     bundled_dir: str | os.PathLike[str] | None = None,
+    downloaded_dir: str | os.PathLike[str] | None = None,
     which: Callable[[str], str | None] = shutil.which,
     is_file: Callable[[str], bool] = os.path.isfile,
     environ: Mapping[str, str] | None = None,
     expand: Callable[[str], list[str]] = glob.glob,
 ) -> ToolLookup:
     """The chosen path, then (for FFprobe) beside the FFmpeg in use, then Media Manglers' own copy in
-    ``bundled_dir`` (``bundled_tools_dir()``), then PATH, then the standard folders."""
+    ``bundled_dir`` (``bundled_tools_dir()``) or, for yt-dlp and Deno, in ``downloaded_dir``
+    (``web_tools.tools_folder()``), then PATH, then the standard folders."""
 
     source = TOOL_SOURCES[key]
     chosen = str(chosen or "").strip().strip('"')
@@ -277,6 +311,9 @@ def find_tool(
             return ToolLookup(str(sibling), "bundled" if same else "beside FFmpeg", chosen_missing)
     if bundled and is_file(bundled):
         return ToolLookup(bundled, "bundled", chosen_missing)
+    downloaded = downloaded_tool(key, downloaded_dir)
+    if downloaded and is_file(downloaded):
+        return ToolLookup(downloaded, "downloaded", chosen_missing)
     for command in source.commands:
         resolved = which(command)
         if resolved:

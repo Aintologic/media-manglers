@@ -32,7 +32,7 @@ The goal: a finished, commercial-feeling app. Simple like CapCut, polished like 
 | running panel | `#11262C`, border `#1F5561`, bar track `#1F3A42` | job banners |
 | done | `#6EE7A0` on `#1E3B2E` | status pills |
 | needs a look | `#F5B94A` on `#2A2113`, border `#5C4518` | status pills and warning panels |
-| failed | `#F08A7E` on `#3A1E1C`, strong `#B4413C` | status pills and error panels |
+| failed | `#F08A7E` on `#3A1E1C`, strong `#B4413C` | status pills and error panels; the strong red, with white text `#FFFFFF` (5.6:1) and white-bordered buttons, is the missing-required-tools bar in both themes |
 | waiting | `#A3ACBA` on `#232833` | status pills |
 | proposal / new | text `#E3D5FF` on `#3B2A63` | mockups only; never in the app |
 

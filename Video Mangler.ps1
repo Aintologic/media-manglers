@@ -7,6 +7,8 @@ param(
     [string]$FFprobePath = "",
     [string]$PythonExe = "py",
     [string]$YtDlpPath = "yt-dlp",
+    # Wave I-C: the Deno yt-dlp uses for YouTube; empty means Media Manglers' own copy, then PATH.
+    [string]$DenoPath = "",
     [string]$WhisperModel = "base.en",
     [ValidateSet("Auto", "CPU", "GPU")]
     [string]$WhisperDevice = "Auto",
@@ -1868,6 +1870,49 @@ function Invoke-PhaseAction {
     }
 }
 
+function Get-MMTranscriptFailureReason {
+    # Wave I-C: the reason a transcript could not be made, as the operator reads it. The Whisper helper's own words
+    # (for example which model ran out of memory, how much it needs and how much was free) are kept whole; only the
+    # wrappers the backend adds around them are taken off.
+    param([string]$Message)
+
+    $reason = [string]$Message
+    foreach ($prefix in @("The Whisper helper failed: ")) {
+        while ($reason.StartsWith($prefix)) {
+            $reason = $reason.Substring($prefix.Length)
+        }
+    }
+    $reason = $reason.Trim()
+    if ([string]::IsNullOrWhiteSpace($reason)) {
+        return "The transcript could not be made, and the speech-recognition helper gave no reason."
+    }
+    return $reason
+}
+
+function Write-MMTranscriptMissingNote {
+    # Wave I-C: when the transcript could not be made, the package is still finished (proxy video, frames, audio and
+    # the AI review ZIP), with this note in its transcript folder saying plainly that the transcript is missing and why.
+    param(
+        [Parameter(Mandatory)] [string]$TranscriptFolder,
+        [Parameter(Mandatory)] [string]$Reason,
+        [string]$ModelName = ""
+    )
+
+    Ensure-Directory $TranscriptFolder
+    $notePath = Join-Path $TranscriptFolder "TRANSCRIPT_MISSING.txt"
+    $lines = @(
+        "This review package has no transcript.",
+        "",
+        "Why: $Reason",
+        "",
+        "Everything else was made: the review video, the frames, the audio and this package.",
+        "To add the transcript, start the review again with a Whisper model that fits this PC's memory.",
+        $(if (-not [string]::IsNullOrWhiteSpace($ModelName)) { "Whisper model used: $ModelName" } else { "" })
+    ) | Where-Object { $null -ne $_ }
+    [System.IO.File]::WriteAllText($notePath, (($lines -join "`r`n").TrimEnd() + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+    return $notePath
+}
+
 # 188: where each tool comes from, and its own install folders. The Workbench has the same
 # table (src\media_manglers_workbench\tool_sources.py); tests\test_tool_sources.py keeps them equal.
 # Every tool is looked for in the same order: the path given, then (FFprobe) beside the FFmpeg in use,
@@ -1885,10 +1930,14 @@ function Get-ToolSource {
                 @("LOCALAPPDATA", "Microsoft\WinGet\Links\ffprobe.exe"),
                 @("ProgramFiles", "WinGet\Links\ffprobe.exe"),
                 @("LOCALAPPDATA", "Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-*\bin\ffprobe.exe")) }
-        ytdlp   = @{ Name = "yt-dlp"; Page = "https://github.com/yt-dlp/yt-dlp#installation"; WingetId = "yt-dlp.yt-dlp"; Bundled = ""; Standard = @(
+        ytdlp   = @{ Name = "yt-dlp"; Page = "https://github.com/yt-dlp/yt-dlp#installation"; WingetId = "yt-dlp.yt-dlp"; Bundled = ""; Downloaded = "yt-dlp.exe"; Standard = @(
                 @("LOCALAPPDATA", "Microsoft\WinGet\Links\yt-dlp.exe"),
                 @("ProgramFiles", "WinGet\Links\yt-dlp.exe"),
                 @("LOCALAPPDATA", "Microsoft\WinGet\Packages\yt-dlp.yt-dlp_*\yt-dlp.exe")) }
+        deno    = @{ Name = "Deno"; Page = "https://docs.deno.com/runtime/getting_started/installation/"; WingetId = "DenoLand.Deno"; Bundled = ""; Downloaded = "deno.exe"; Standard = @(
+                @("LOCALAPPDATA", "Microsoft\WinGet\Links\deno.exe"),
+                @("ProgramFiles", "WinGet\Links\deno.exe"),
+                @("LOCALAPPDATA", "Microsoft\WinGet\Packages\DenoLand.Deno_*\deno.exe")) }
         python  = @{ Name = "Python"; Page = "https://www.python.org/downloads/windows/"; WingetId = "Python.Python.3.12"; Bundled = "python\python.exe"; Standard = @(
                 @("LOCALAPPDATA", "Programs\Python\Python3*\python.exe"),
                 @("LOCALAPPDATA", "Python\pythoncore-3*\python.exe"),
@@ -1919,6 +1968,70 @@ function Get-BundledToolPath {
     $candidate = Join-Path $root $source.Bundled
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         return (Resolve-Path -LiteralPath $candidate).ProviderPath
+    }
+    return ""
+}
+
+# Wave I-C: Media Manglers' own folder for the programs it downloads itself (yt-dlp and Deno). The add-ons path has one
+# source, media_manglers.core.user_folders (installer plan, Stage 1), so the helper is asked for it, once per run, and
+# only when a web address is reviewed. "" when the helper does not answer. Nothing here downloads anything.
+$script:DownloadedToolsRoot = $null
+function Get-DownloadedToolsRoot {
+    if ($null -ne $script:DownloadedToolsRoot) {
+        return $script:DownloadedToolsRoot
+    }
+    $script:DownloadedToolsRoot = ""
+    try {
+        $answer = Invoke-MediaManglersPythonCli -PythonCommand $PythonExe -Command "web-tools-folder" `
+            -StepName "Web-video tools folder" -TimeoutSeconds 120 -Payload @{}
+        if ($answer -and $answer.Result -and [bool]$answer.Result.ok) {
+            $script:DownloadedToolsRoot = [string]$answer.Result.data.folder
+        }
+    }
+    catch {
+        $script:DownloadedToolsRoot = ""
+    }
+    return $script:DownloadedToolsRoot
+}
+
+# Media Manglers' own downloaded copy of a tool, or "" when it downloads none or the copy is not there.
+function Get-DownloadedToolPath {
+    param([Parameter(Mandatory)] [string]$Key)
+
+    $source = Get-ToolSource -Key $Key
+    $root = Get-DownloadedToolsRoot
+    if (-not $source -or [string]::IsNullOrWhiteSpace([string]$source.Downloaded) -or [string]::IsNullOrWhiteSpace($root)) {
+        return ""
+    }
+    $candidate = Join-Path $root $source.Downloaded
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $candidate).ProviderPath
+    }
+    return ""
+}
+
+# Wave I-C: the Deno yt-dlp runs YouTube's JavaScript checks with: the path given, then Media Manglers' own copy, then
+# PATH, then Deno's own install folders; "" when there is none (yt-dlp then looks for one itself and says so).
+function Resolve-DenoPath {
+    param([string]$PreferredPath = "")
+
+    if (-not [string]::IsNullOrWhiteSpace($PreferredPath) -and (Test-Path -LiteralPath $PreferredPath -PathType Leaf)) {
+        return (Resolve-Path -LiteralPath $PreferredPath).ProviderPath
+    }
+    $own = Get-DownloadedToolPath -Key "deno"
+    if ($own) {
+        return $own
+    }
+    foreach ($commandName in @("deno.exe", "deno")) {
+        $command = Get-Command $commandName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command -and $command.Source) {
+            return $command.Source
+        }
+    }
+    foreach ($path in (Get-ToolStandardLocations -Key "deno")) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $path).ProviderPath
+        }
     }
     return ""
 }
@@ -2495,13 +2608,38 @@ function Invoke-MediaManglersPythonCli {
 function Resolve-YtDlpInvoker {
     param(
         [string]$PreferredCommand,
-        [string]$PythonCommand
+        [string]$PythonCommand,
+        [string]$DenoPath = ""
     )
 
     $executableCandidates = New-Object System.Collections.Generic.List[string]
 
-    if (-not [string]::IsNullOrWhiteSpace($PreferredCommand)) {
+    # Wave I-C: a path given (chosen in the Workbench, or the copy it found) comes first; a bare command name such as
+    # the default "yt-dlp" is looked up after Media Manglers' own downloaded copy, which comes before PATH.
+    $preferredIsPath = -not [string]::IsNullOrWhiteSpace($PreferredCommand) -and ($PreferredCommand.Contains("\") -or $PreferredCommand.Contains("/"))
+    if ($preferredIsPath) {
         $executableCandidates.Add($PreferredCommand)
+    }
+    # The helper is asked where Media Manglers' own copy is only when the path given is not there.
+    if (-not ($preferredIsPath -and (Test-Path -LiteralPath $PreferredCommand -PathType Leaf))) {
+        $ownYtDlp = Get-DownloadedToolPath -Key "ytdlp"
+        if ($ownYtDlp) {
+            $executableCandidates.Add($ownYtDlp)
+        }
+    }
+    if (-not $preferredIsPath -and -not [string]::IsNullOrWhiteSpace($PreferredCommand)) {
+        $executableCandidates.Add($PreferredCommand)
+    }
+
+    # Wave I-C: YouTube needs a JavaScript runtime; yt-dlp is pointed at the Deno found (yt-dlp's EJS wiki page:
+    # --js-runtimes deno:<path>), so it never depends on PATH.
+    $deno = Resolve-DenoPath -PreferredPath $DenoPath
+    $runtimeArguments = if ($deno) { @("--js-runtimes", ("deno:{0}" -f $deno)) } else { @() }
+    if ($deno) {
+        Write-Log ("yt-dlp will use Deno at {0} for YouTube's JavaScript checks." -f $deno)
+    }
+    else {
+        Write-Log "No Deno was found for yt-dlp; YouTube videos may not download. Choose Download on the Deno row in Settings > Dependencies." "WARN"
     }
 
     foreach ($commandName in @("yt-dlp", "yt-dlp.exe")) {
@@ -2536,7 +2674,7 @@ function Resolve-YtDlpInvoker {
             $resolved = Resolve-CommandOrPath -Value $candidate -ToolName "yt-dlp"
             return [PSCustomObject]@{
                 FilePath    = $resolved
-                Arguments   = @()
+                Arguments   = @($runtimeArguments)
                 DisplayName = $resolved
             }
         }
@@ -2563,13 +2701,13 @@ function Resolve-YtDlpInvoker {
         if ($moduleCheck.ExitCode -eq 0) {
             return [PSCustomObject]@{
                 FilePath    = $pythonCandidate
-                Arguments   = @("-m", "yt_dlp")
+                Arguments   = @("-m", "yt_dlp") + @($runtimeArguments)
                 DisplayName = "$pythonCandidate -m yt_dlp"
             }
         }
     }
 
-    throw "Remote video URLs require yt-dlp. Install it with 'winget install --id yt-dlp.yt-dlp -e' or 'py -m pip install -U yt-dlp' (official page: $((Get-ToolSource -Key 'ytdlp').Page))."
+    throw "Remote video URLs require yt-dlp. In the Workbench, open Settings > Dependencies and choose Download on the yt-dlp row; Media Manglers downloads it from its official release into its own tools folder (official page: $((Get-ToolSource -Key 'ytdlp').Page))."
 }
 
 function Test-IsYouTubeUrl {
@@ -13659,6 +13797,8 @@ function Process-Video {
         }
     }
     $hasAudio = [bool]$preflightResult.HasAudio
+    # Wave I-C: set when the transcript could not be made; the package is then finished as Partial.
+    $transcriptMissingReason = ""
     $audioPresentText = [string]$preflightResult.AudioPresentText
     $sourceDurationSeconds = [double]$preflightResult.DurationSeconds
     $sourceVideoStream = $preflightResult.VideoStream
@@ -13873,6 +14013,11 @@ function Process-Video {
         }
         Write-Log ("Effective transcript audio source for downstream phases: {0}" -f $(if ([string]::IsNullOrWhiteSpace($transcriptSourceWav)) { "none" } else { $transcriptSourceWav }))
 
+        # Wave I-C: a transcript that cannot be made (a model that runs out of memory, a helper that fails) no longer
+        # stops the package. The proxy video, frames and audio are kept, the package and its ZIP are finished, and it
+        # is marked Partial with a note saying why. Skipping a recording (the operator's choice) still ends it at once.
+        $transcriptMissingReason = ""
+        try {
         $transcriptResult = Invoke-PhaseAction -Name "Transcript" -Detail $videoItem.Name -Action {
             Ensure-Directory $transcriptFolder
             if ($audioPhaseResult.IsAllTracks) {
@@ -14106,7 +14251,16 @@ function Process-Video {
                 Write-TranscriptSourceManifest -ManifestPath $transcriptSourceManifestPath -Payload $manifest
 
                 if ($combinedSegments.Count -eq 0) {
-                    throw ("All-track transcription failed for all selected audio tracks. Wrote partial/failure manifests to {0} and {1}." -f $allAudioTracksManifestPath, $transcriptSourceManifestPath)
+                    # Wave I-C: the manifests' places go to the log; the error itself carries the first track's real
+                    # reason (for example a model that ran out of memory), so the operator reads why, not where.
+                    Write-Log ("All-track transcription failed for all selected audio tracks. Wrote partial/failure manifests to {0} and {1}." -f $allAudioTracksManifestPath, $transcriptSourceManifestPath) "WARN"
+                    $firstTrackFailure = @($trackTranscriptItems | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.FailureReason) } | Select-Object -First 1)
+                    $firstTrackReason = if ($firstTrackFailure.Count -gt 0) { Get-MMTranscriptFailureReason -Message ([string]$firstTrackFailure[0].FailureReason) } else { "" }
+                    # A reason that already says the transcript could not be made is said once, not twice.
+                    if ($firstTrackReason.StartsWith("The transcript could not be made")) {
+                        throw $firstTrackReason
+                    }
+                    throw ("The transcript could not be made for any audio track. {0}" -f $firstTrackReason).Trim()
                 }
 
                 $resolvedDevice = if (@($trackDevices | Where-Object { $_ -eq "openai" }).Count -gt 0) {
@@ -14223,8 +14377,30 @@ function Process-Video {
             Set-TranscriptSourceMetadataStatus -MetadataPath $transcriptSourceMetadataPath -TranscriptStatus "generated"
             return $phaseTranscriptResult
         }
+        }
+        catch {
+            if ((Test-MMSkipException $_) -or $script:MMSkipRequested) {
+                throw
+            }
+            $transcriptMissingReason = Get-MMTranscriptFailureReason -Message $_.Exception.Message
+            $transcriptResult = $null
+            Write-Log ("The transcript could not be made, so this package is finished without one: {0}" -f $transcriptMissingReason) "WARN"
+            # Nothing half-written is left to look like a transcript.
+            foreach ($unfinishedTranscriptPath in @($transcriptSrt, $transcriptJson, $transcriptText)) {
+                if (-not [string]::IsNullOrWhiteSpace($unfinishedTranscriptPath) -and (Test-Path -LiteralPath $unfinishedTranscriptPath)) {
+                    Remove-Item -LiteralPath $unfinishedTranscriptPath -Force -ErrorAction SilentlyContinue
+                }
+            }
+            $null = Write-MMTranscriptMissingNote -TranscriptFolder $transcriptFolder -Reason $transcriptMissingReason -ModelName $(if ($transcriptionUsesOpenAi) { [string]$OpenAiTranscriptionModel } else { [string]$resolvedWhisperModel })
+            [void]$transcriptionFailureNotes.Add(("Transcript missing: {0}" -f $transcriptMissingReason))
+            [void]$transcriptionNextSteps.Add("Start the review again with a Whisper model that fits this PC's memory to add the transcript.")
+            Write-Host ("MM_TRANSCRIPT_MISSING_V1 " + ([ordered]@{ schema = "MM_TRANSCRIPT_MISSING_V1"; source_name = [string]$videoItem.Name; model = $(if ($transcriptionUsesOpenAi) { [string]$OpenAiTranscriptionModel } else { [string]$resolvedWhisperModel }); reason = $transcriptMissingReason } | ConvertTo-Json -Compress))
+        }
 
-        if ($transcriptResult.Device -eq "openai") {
+        if (-not [string]::IsNullOrWhiteSpace($transcriptMissingReason)) {
+            $whisperMode = "FAILED"
+        }
+        elseif ($transcriptResult.Device -eq "openai") {
             $whisperMode = "OPENAI"
         }
         elseif ($transcriptResult.Device -eq "cuda") {
@@ -14237,11 +14413,11 @@ function Process-Video {
             $whisperMode = "CPU"
         }
 
-        if ($transcriptResult.GpuError) {
+        if ($transcriptResult -and $transcriptResult.GpuError) {
             Write-Log ("[GPU->CPU] Whisper GPU fallback reason: {0}" -f $transcriptResult.GpuError) "WARN"
         }
 
-        if ($transcriptResult.Device -ne "openai" -and $transcriptResult.Device -ne "existing") {
+        if ($transcriptResult -and $transcriptResult.Device -ne "openai" -and $transcriptResult.Device -ne "existing") {
             Write-Log ("Whisper transcript completed using {0} {1}." -f (Get-ProgressDeviceTag -Device $transcriptResult.Device), $transcriptResult.Device)
         }
     }
@@ -14275,6 +14451,10 @@ function Process-Video {
     $translationNextSteps = New-Object System.Collections.Generic.List[string]
     $activeTranslationMode = [string]$TranslationProvider
     $packageStatus = "SUCCESS"
+    if (-not [string]::IsNullOrWhiteSpace($transcriptMissingReason)) {
+        # Wave I-C: finished without its transcript; Partial, never Failed, and never a run that fails.
+        $packageStatus = "PARTIAL_SUCCESS"
+    }
     $shouldFailRun = $false
     $translationStopRequested = $false
     $commentsTextPath = ""
@@ -15147,6 +15327,7 @@ function Process-Video {
         ProxyMode        = $proxyMode
         FrameMode        = $frameMode
         WhisperMode      = $whisperMode
+        TranscriptMissingReason = [string]$transcriptMissingReason
         TranscriptionPath = $transcriptionPathDetails
         DetectedLanguage = $detectedLanguage
         TranslationTargets = @($completedTargets)
@@ -20014,7 +20195,7 @@ if ($CodexEvidencePackage) {
 if ($remoteInputSources.Count -gt 0) {
     $scopeProbeInvoker = $null
     try {
-        $scopeProbeInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe
+        $scopeProbeInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe -DenoPath $DenoPath
     }
     catch {
         Write-Log ("Remote scope probe could not resolve yt-dlp: {0}" -f $_.Exception.Message) "WARN"
@@ -20051,7 +20232,7 @@ try {
             -DefaultYes $true
     }
 
-    $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe
+    $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe -DenoPath $DenoPath
     Write-Log "Downloading remote input with $($ytDlpInvoker.DisplayName)"
 
     $remoteSourceOrdinal = 0
@@ -20141,7 +20322,7 @@ else {
                     -Prompt ("If comments are available for a YouTube source, save them in the package too? (Y/n, auto-selects Y in {0}s):" -f $script:PromptTimeoutSeconds) `
                     -DefaultYes $true
             }
-            $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe
+            $ytDlpInvoker = Resolve-YtDlpInvoker -PreferredCommand $YtDlpPath -PythonCommand $PythonExe -DenoPath $DenoPath
             Write-Log "Downloading remote input with $($ytDlpInvoker.DisplayName)"
 
             $downloadedInputPaths = @()
@@ -20497,6 +20678,18 @@ foreach ($video in $videos) {
                 Write-Host ("Codex evidence package skipped for {0}: {1}" -f $result.SourceVideoName, $fullReviewRemoteEvidenceSkipReason) -ForegroundColor Yellow
                 Write-Log ("Codex evidence package skipped for Full Review item '{0}': {1}" -f $result.SourceVideoName, $fullReviewRemoteEvidenceSkipReason) "WARN"
             }
+            elseif (-not [string]::IsNullOrWhiteSpace([string]$result.TranscriptMissingReason)) {
+                # Wave I-C: the evidence is made from the transcript; with none, it is skipped rather than loading the
+                # same model again and failing the run.
+                $missingTranscriptEvidenceReason = "The transcript could not be made, so no ticket evidence was made from it."
+                Set-FullReviewCodexEvidenceMetadata `
+                    -ProcessedItem $result `
+                    -Requested:$true `
+                    -SelectionSource $fullReviewCodexEvidenceSelectionSource `
+                    -Status "skipped" `
+                    -SkipReason $missingTranscriptEvidenceReason
+                Write-Log ("Codex evidence package skipped for Full Review item '{0}': {1}" -f $result.SourceVideoName, $missingTranscriptEvidenceReason) "WARN"
+            }
             else {
                 try {
                     if (-not $fullReviewEvidenceRuntimePrepared) {
@@ -20756,6 +20949,9 @@ foreach ($item in $processedItems) {
     Write-Host ("  Frames:  {0}" -f $item.FrameMode)
     Write-Host ("  Trans:   {0}" -f $item.TranscriptionPath)
     Write-Host ("  Engine:  {0}" -f $item.WhisperMode)
+    if (-not [string]::IsNullOrWhiteSpace([string]$item.TranscriptMissingReason)) {
+        Write-Host ("  No transcript: {0}" -f $item.TranscriptMissingReason) -ForegroundColor Yellow
+    }
     Write-Host ("  Lang:    {0}" -f $(if ([string]::IsNullOrWhiteSpace($item.DetectedLanguage)) { "n/a" } else { $item.DetectedLanguage }))
     Write-Host ("  Xlate:   {0}" -f $(if ($item.TranslationTargets.Count -gt 0) { $item.TranslationTargets -join ", " } else { "none" }))
     Write-Host ("  Path:    {0}" -f $(if ([string]::IsNullOrWhiteSpace($item.TranslationProvider) -or $item.TranslationProvider -eq "none") { "none" } else { $item.TranslationProvider }))

@@ -545,6 +545,82 @@ def rename_into_place(temporary: Path | str, final: Path | str, *, budget: StepB
     return final
 
 
+class NotRecycled(FileStepRefused):
+    """Windows did not move an item to the Recycle Bin: the Recycle Bin could not take it and the user chose not to
+    delete it for good when Windows asked, or the shell refused it. It was left where it was."""
+
+
+# The shell's FO_DELETE with FOF_ALLOWUNDO: to the Recycle Bin. No confirmation and no error window of its own, but
+# FOF_WANTNUKEWARNING keeps Windows' own "permanently delete?" question for an item the Recycle Bin cannot take.
+_FO_DELETE = 3
+_FOF_SILENT, _FOF_NOCONFIRMATION, _FOF_ALLOWUNDO, _FOF_NOERRORUI, _FOF_WANTNUKEWARNING = 0x4, 0x10, 0x40, 0x400, 0x4000
+# What SHFileOperation answers when a file is open in another program: a sharing or lock violation, access denied, or
+# its own older "access denied (source)".
+_SHELL_HELD = {_SHARING_VIOLATION: _SHARING_VIOLATION, _LOCK_VIOLATION: _SHARING_VIOLATION, _ACCESS_DENIED: _ACCESS_DENIED,
+               0x78: _ACCESS_DENIED}
+
+
+def recycle(path: Path | str, *, within: Path | str, budget: StepBudget | None = None,
+            pause: Callable[[float], None] | None = None,
+            recycler: Callable[[Path], None] | None = None) -> None:
+    """Move the file or folder ``path``, which must lie inside ``within``, to the Recycle Bin, through Windows' own
+    shell, so it can be restored from there (installer plan, Stage 6: the uninstaller's "Also remove my settings and
+    library"). It is a new file step: another program holding a file is waited for by the clock (``budget``) and named
+    at the deadline, and nothing is ever deleted for good without Windows asking the user first. Anything not moved is
+    left exactly where it was: ``FileInUse`` or ``NotRecycled`` says so. ``recycler`` replaces the shell (tests)."""
+
+    target, root = Path(path), Path(within)
+    if not _strictly_within(root, target):
+        raise FileStepRefused(f"{target.name} was not moved to the Recycle Bin: it is not inside {root}. ({target})")
+    if not os.path.lexists(target):
+        return
+    budget = budget or StepBudget()
+    send = recycler or _shell_recycle
+    try:
+        _with_wait(lambda: send(target), _holder_paths(target, budget), "moved to the Recycle Bin", 0.0, pause,
+                   source=target, budget=budget)
+    except (FileInUse, FileStepRefused):
+        raise
+    except OSError as exc:
+        reason = (exc.strerror or str(exc)).strip().rstrip(".")
+        raise NotRecycled(f"{target.name} was not moved to the Recycle Bin: Windows refused it ({reason}). It was left "
+                          f"where it is. ({target})") from exc
+    if os.path.lexists(target):
+        raise NotRecycled(f"{target.name} was not moved to the Recycle Bin, so it was left where it is. ({target})")
+
+
+def _shell_recycle(target: Path) -> None:
+    """One SHFileOperation that moves ``target`` to the Recycle Bin. A file another program holds raises an OSError
+    the shared wait treats as a hold; the user declining Windows' "permanently delete?" question raises
+    ``NotRecycled``."""
+
+    if os.name != "nt":
+        raise OSError(errno.ENOSYS, "The Recycle Bin step is only available on Windows", str(target))
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    class _FileOperation(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    shell32 = ctypes.WinDLL("shell32")
+    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(_FileOperation)]
+    shell32.SHFileOperationW.restype = ctypes.c_int
+    # The list of paths ends with two nulls: the one written here and the one ctypes adds.
+    operation = _FileOperation(None, _FO_DELETE, os.path.abspath(str(target)) + "\0", None,
+                               _FOF_ALLOWUNDO | _FOF_NOCONFIRMATION | _FOF_WANTNUKEWARNING | _FOF_NOERRORUI
+                               | _FOF_SILENT, False, None, None)
+    code = shell32.SHFileOperationW(ctypes.byref(operation))
+    if operation.fAnyOperationsAborted:
+        raise NotRecycled(f"{target.name} was not moved to the Recycle Bin: the Recycle Bin could not take it, and it "
+                          f"was not deleted for good, as chosen. It was left where it is. ({target})")
+    if code in _SHELL_HELD:
+        raise OSError(errno.EACCES, "Another program has a file in it open", str(target), _SHELL_HELD[code])
+    if code:
+        raise OSError(errno.EIO, f"the Recycle Bin refused it (code {code:#x})", str(target))
+
+
 # The one wait ----------------------------------------------------------------------------------------
 
 

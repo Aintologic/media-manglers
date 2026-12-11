@@ -845,8 +845,9 @@ class AiVideoEditorPageTests(unittest.TestCase):
         self.assertEqual(window.ai_video_editor_page.output_root, self.root / "videos")
 
     def test_the_settings_tab_saves_export_quality_and_quick_passes_through_save(self) -> None:
-        # 226 (decisions C and 161.5), clicked through the tab and its Save button.
-        window = self._window()
+        # 226 (decisions C and 161.5), clicked through the tab and its Save button. Wave I-C: the main model is saved
+        # as medium here, because a first launch now picks the review model from the PC's memory (small here).
+        window = self._window(whisper_model="medium")
         panel = window.ai_video_editor_settings
         self._click(window.nav_buttons["Settings"])
         bring_to_front(panel)

@@ -1099,10 +1099,14 @@ function Get-ToolSource {
                 @("LOCALAPPDATA", "Microsoft\WinGet\Links\ffprobe.exe"),
                 @("ProgramFiles", "WinGet\Links\ffprobe.exe"),
                 @("LOCALAPPDATA", "Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-*\bin\ffprobe.exe")) }
-        ytdlp   = @{ Name = "yt-dlp"; Page = "https://github.com/yt-dlp/yt-dlp#installation"; WingetId = "yt-dlp.yt-dlp"; Bundled = ""; Standard = @(
+        ytdlp   = @{ Name = "yt-dlp"; Page = "https://github.com/yt-dlp/yt-dlp#installation"; WingetId = "yt-dlp.yt-dlp"; Bundled = ""; Downloaded = "yt-dlp.exe"; Standard = @(
                 @("LOCALAPPDATA", "Microsoft\WinGet\Links\yt-dlp.exe"),
                 @("ProgramFiles", "WinGet\Links\yt-dlp.exe"),
                 @("LOCALAPPDATA", "Microsoft\WinGet\Packages\yt-dlp.yt-dlp_*\yt-dlp.exe")) }
+        deno    = @{ Name = "Deno"; Page = "https://docs.deno.com/runtime/getting_started/installation/"; WingetId = "DenoLand.Deno"; Bundled = ""; Downloaded = "deno.exe"; Standard = @(
+                @("LOCALAPPDATA", "Microsoft\WinGet\Links\deno.exe"),
+                @("ProgramFiles", "WinGet\Links\deno.exe"),
+                @("LOCALAPPDATA", "Microsoft\WinGet\Packages\DenoLand.Deno_*\deno.exe")) }
         python  = @{ Name = "Python"; Page = "https://www.python.org/downloads/windows/"; WingetId = "Python.Python.3.12"; Bundled = "python\python.exe"; Standard = @(
                 @("LOCALAPPDATA", "Programs\Python\Python3*\python.exe"),
                 @("LOCALAPPDATA", "Python\pythoncore-3*\python.exe"),

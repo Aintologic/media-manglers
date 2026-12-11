@@ -96,6 +96,7 @@ MACHINE_LOCAL_FIELD_SPECS = {
     "dependency_ffmpeg_path": MachineLocalFieldSpec("file"),
     "dependency_ffprobe_path": MachineLocalFieldSpec("file"),
     "dependency_ytdlp_path": MachineLocalFieldSpec("file"),
+    "dependency_deno_path": MachineLocalFieldSpec("file"),
     "evidence_transcription_glossary_path": MachineLocalFieldSpec("file"),
     "evidence_panel_role_map_path": MachineLocalFieldSpec("file"),
     "evidence_resume_root": MachineLocalFieldSpec("directory"),
@@ -264,6 +265,8 @@ def build_default_settings(repo_root: str = "") -> dict[str, Any]:
             "dependency_ffmpeg_path": "",
             "dependency_ffprobe_path": "",
             "dependency_ytdlp_path": "",
+            # Wave I-C: a Deno the operator chose for yt-dlp; empty means Media Manglers' own, then PATH.
+            "dependency_deno_path": "",
             # Installer plan, Stage 1: the one-time question about tool paths saved by an earlier version
             # that differ from the copies bundled with Media Manglers has been answered.
             "bundled_tools_question_answered": False,
@@ -333,6 +336,21 @@ def migrate_settings_payload(payload: dict[str, Any] | None, *, repo_root: str =
         "sourceSchemaVersion": source_version,
         "settings": settings,
     }
+
+
+def saved_setting_keys(path: Path | None = None) -> set[str]:
+    """The settings the file on disk holds itself, before any default fills a gap: none when there is no file or it
+    cannot be read. Wave I-C: a file without ``whisper_model`` (a first launch) gets the model that fits this PC."""
+
+    settings_path = path or default_settings_path()
+    try:
+        payload = json.loads(settings_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(payload, dict):
+        return set()
+    raw = payload.get("settings") if "settings" in payload else payload
+    return {str(key) for key in raw} if isinstance(raw, dict) else set()
 
 
 def load_settings(path: Path | None = None, *, repo_root: str = "") -> dict[str, Any]:

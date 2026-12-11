@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -164,8 +165,10 @@ def _unpack_ci_cache(ci_cache: Path, pins: dict[str, Any], folder: Path, manifes
                 (folder / name).unlink()
         item = wanted[stem]
         used[stem] = chosen
+        # A stage's download step can fetch a second or third repository too; its tree is inside the same archive.
+        also = "".join(f"; also {extra['repo']} at {extra['commit']}" for extra in item.get("also", []))
         _record(manifest, source, folder / chosen, origin=f"FFmpeg-Builds CI run {pinned['run']}, artifact "
-                f"{pinned['artifact']} ({pinned['name']}); upstream {item.get('repo', '')}",
+                f"{pinned['artifact']} ({pinned['name']}); upstream {item.get('repo', '')}{also}",
                 revision=item.get("commit") or item.get("revision", ""), licence=item.get("licence", ""),
                 what=item["stage"])
     missing = sorted(set(wanted) - set(used))
@@ -203,8 +206,8 @@ What is here
 - dependencies\\     every dependency stage's source exactly as that build fetched it, from the build's own CI
                     download cache (run {run}).
 - extra\\            what the build fetched outside that cache: FreeType's dlg submodule and rav1e's Rust crates.
-- toolchain\\        the parts of the toolchain linked into the binaries: GCC 16.2.0 (libgcc, libstdc++, libgomp),
-                    mingw-w64, the crosstool-NG patches, and the Rust standard library of rustc 1.99.1.
+- toolchain\\        the parts of the toolchain linked into the binaries: GCC {gcc} (libgcc, libstdc++, libgomp),
+                    mingw-w64, the crosstool-NG patches, and the Rust standard library of rustc {rust}.
 - MANIFEST.json     every file: where it came from, its revision, its SHA-256 and its licence.
 - SHA256SUMS.txt    the SHA-256 of every file.
 
@@ -217,6 +220,19 @@ Licence: the build as a whole is GNU GPL version 3 or later. Each component's ow
 Known problems, as found when this bundle was made:
 {problems}
 """
+
+
+def toolchain_versions(pins: dict[str, Any]) -> dict[str, str]:
+    """The GCC and Rust versions the README names, read from the toolchain pins so the two never disagree."""
+
+    found: dict[str, str] = {}
+    for key, pattern in (("gcc", r"/gcc-(\d+(?:\.\d+)+)\.tar"), ("rust", r"/rust-src-(\d+(?:\.\d+)+)\.tar")):
+        match = next((re.search(pattern, item.get("url", "")) for item in pins["toolchain"]
+                      if re.search(pattern, item.get("url", ""))), None)
+        if match is None:
+            raise SystemExit(f"The toolchain pins name no {key} source archive.")
+        found[key] = match.group(1)
+    return found
 
 
 def build_bundle(out: Path, *, ci_cache: Path | None, pins_file: Path = PINS) -> dict[str, Any]:
@@ -271,11 +287,11 @@ def build_bundle(out: Path, *, ci_cache: Path | None, pins_file: Path = PINS) ->
                             sha512=item.get("sha512", ""))
         _record(manifest, source, target, origin=item.get("repo") or item["url"], revision=item.get("commit", ""),
                 licence=item["licence"], what=item["what"])
-    problems = "\n".join(f"- {line}" for line in pins["known_problems"])
+    problems = "\n".join(f"- {line}" for line in pins["known_problems"]) or "- None."
     readme = README.format(describe=ffmpeg["describe"], release=pins["binary"]["release"], binary=pins["binary"]["file"],
                            binary_sha256=pins["binary"]["sha256"], ffmpeg_commit=ffmpeg["commit"],
                            branch=ffmpeg["branch"], builds_commit=builds["commit"],
-                           run=pins["ci_download_cache"]["run"], problems=problems)
+                           run=pins["ci_download_cache"]["run"], problems=problems, **toolchain_versions(pins))
     (source / "README-SOURCE.txt").write_text(readme.replace("\n", "\r\n"), encoding="utf-8", newline="")
     made = {"made_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "binary": pins["binary"],
             "ffmpeg": ffmpeg, "builds": builds, "stages_from_ci_cache": cache["from_cache"],
