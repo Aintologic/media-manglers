@@ -44,7 +44,7 @@ class ReleaseGuidanceTests(unittest.TestCase):
     def test_current_version_has_matching_release_notes_and_readme_link(self) -> None:
         version = (self.repo_root / "VERSION").read_text(encoding="utf-8").strip()
 
-        self.assertEqual(version, "0.11.0")
+        self.assertEqual(version, "0.12.0")
         self.assertTrue(
             (self.repo_root / "docs" / "release-notes" / f"RELEASE_NOTES_v{version}.txt").exists()
         )
@@ -81,10 +81,30 @@ class ReleaseGuidanceTests(unittest.TestCase):
             "docs/guides/README.txt",
             "docs/workbench/GETTING_STARTED.md",
             "docs/release-notes/RELEASE_NOTES_v0.11.0.txt",
+            "docs/release-notes/RELEASE_NOTES_v0.12.0.txt",
         ):
             with self.subTest(path=relative_path):
                 text = " ".join(self._read_text(relative_path).split()).lower()
                 self.assertNotIn("coming soon", text)
+
+    def test_every_place_that_states_the_version_matches_version_file(self) -> None:
+        # A version bump changes VERSION and every copy of it together; this fails when one copy is missed.
+        # The installer needs no entry: its build reads VERSION itself.
+        version = self._read_text("VERSION").strip()
+        windows_tuple = "(" + ", ".join(version.split(".") + ["0"]) + ")"
+        for relative_path, text in (
+            ("pyproject.toml", f'version = "{version}"'),
+            ("src/media_manglers/__init__.py", f'__version__ = "{version}"'),
+            ("src/media_manglers_workbench/__init__.py", f'__version__ = "{version}"'),
+            ("Video Mangler.ps1", f'$script:FallbackAppVersion = "{version}"'),
+            ("Audio Mangler.ps1", f'$script:FallbackAppVersion = "{version}"'),
+            ("tools/gui/VideoManglerWorkbench.version.txt", f"filevers={windows_tuple}"),
+            ("tools/gui/VideoManglerWorkbench.version.txt", f"prodvers={windows_tuple}"),
+        ):
+            with self.subTest(path=relative_path, text=text):
+                self.assertIn(text, self._read_text(relative_path))
+        resource = self._read_text("tools/gui/VideoManglerWorkbench.version.txt")
+        self.assertEqual(resource.count(f"u'{version}.0'"), 2)  # FileVersion and ProductVersion
 
     def test_packaged_validation_watchdog_scripts_are_tracked(self) -> None:
         self.assertTrue((self.repo_root / "tools" / "validation" / "PackagedRunWatchdog.ps1").exists())

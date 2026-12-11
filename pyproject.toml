@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-manglers-core"
-version = "0.0.0"
+version = "0.12.0"
 description = "Cross-platform Python core helpers for Media Manglers."
 requires-python = ">=3.10"
 # The one shared downloader has Windows (the operating system) check every download's certificate through truststore;

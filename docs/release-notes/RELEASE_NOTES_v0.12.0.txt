@@ -1,0 +1,144 @@
+Media Manglers v0.12.0 (beta)
+=============================
+
+Release status
+--------------
+
+v0.12.0 beta follows v0.11.0 beta 1. It is the first release with a Windows
+installer: Media Manglers now comes as a portable ZIP and as an installer,
+and both bring their own tools. It is a beta: it is published so it can be
+run on real recordings and refined from what is found. It is not signed; see
+"Windows warnings" below.
+
+In short
+--------
+
+- Two editions from one build: a portable ZIP and an installer for your
+  Windows account. Both include everything Media Manglers needs.
+- Web videos work without anything installed beforehand.
+- A review with every option left as it is now works on a PC with little
+  memory: the speech model is chosen to fit the PC, and Start checks it
+  before anything runs.
+- Every setup row in Settings > Dependencies offers a fix, and a missing
+  required tool shows a red bar.
+- FFmpeg is re-pinned to a build without libzvbi.
+
+Two editions
+------------
+
+There are two editions. Both include everything Media Manglers needs (its own
+FFmpeg and its own private Python with the Whisper code), so you do not have to
+install Python, FFmpeg or anything else yourself.
+
+- Portable ZIP: extract it to any folder and start VideoManglerWorkbench.exe.
+  Nothing is installed, and nothing is written next to the program. Its settings
+  and downloads are kept in your Windows user profile, not in the ZIP folder,
+  and both editions share them.
+- Installer: installs for your Windows account only, with no administrator
+  rights, into %LOCALAPPDATA%\Programs\Media Manglers, and adds a Start menu
+  entry and a desktop shortcut. To update, run the newer installer. To repair,
+  run the same installer again. An older installer will not replace a newer
+  version. To uninstall, use Settings > Apps: your settings and library are
+  kept unless you tick "Also remove my settings and library", which moves them
+  to the Recycle Bin. Recordings and outputs are never removed.
+- Setup asks you to close a running Media Manglers and never closes it for
+  you. If an update is cut short, for example because another program such as
+  an antivirus scan held a file Setup was replacing, running the installer
+  again finishes it with nothing lost.
+
+The portable ZIP now includes the same tools as the installer.
+
+First launch
+------------
+
+At first launch, either edition asks one question before downloading
+anything. It covers its speech-recognition files (about 0.34 GB, saved in your
+user folder), the Whisper model chosen for this PC, and the tools for web
+videos. Each speech model downloads only after you approve it.
+
+Web videos
+----------
+
+- In the same first-launch question, Media Manglers offers to download yt-dlp
+  and Deno, the tools it uses for web videos, from each publisher's newest
+  GitHub release.
+- Each one is checked against the publisher's own SHA-256 file and started
+  once to prove it works before it is used.
+- Both go into Media Manglers' own tools folder. Nothing goes on PATH, and a
+  copy you installed yourself is never changed.
+- Tools are looked up in this order: a path you chose, then Media Manglers'
+  own copy, then PATH.
+
+Reviews on a PC with little memory
+----------------------------------
+
+- The review's Whisper model is chosen from the PC's memory at first launch.
+  Without a graphics card that is base.en below about 6 GB and small above it;
+  medium needs a graphics card and about 11 GB. A model you saved in Settings
+  keeps its place.
+- Start checks the model before anything runs. If it does not fit in the
+  memory Windows can still promise programs, one plain sentence says so and
+  offers the largest model that fits. If the model is not on the PC yet,
+  Start offers its download right there and starts the review by itself when
+  it is done.
+- A transcript that cannot be made no longer fails the review. The run
+  finishes as Partial with the review video, frames, audio and ZIP, and a
+  TRANSCRIPT_MISSING.txt note in the package says why.
+- Errors say what happened. An out-of-memory error names the model, what it
+  needs and what was free. The Progress page shows a failed run's real
+  reason, with Open output and Open log buttons. Bug reports, which leave the
+  PC, are still redacted.
+
+Setup, tools and downloads
+--------------------------
+
+- Every Settings > Dependencies row that needs something offers a fix the app
+  makes itself (Download, Update, Set up, Repair) or an install guide.
+- A missing required tool shows a strong red bar in both themes. Optional gaps
+  keep the amber bar, which stays hidden once you have answered "Not now".
+  Neither bar shows while the first-launch question is open or its setup is
+  running. With one optional tool missing, the bar ends "works without it".
+- Every download shows on the banner across the top, on every page, with its
+  percent, size and time left. It ends in one short green Done line or a red
+  reason.
+- The Workbench log names where each tool was found: bundled, downloaded,
+  your chosen path, already on this PC, part of Windows, or not found. It
+  names no paths.
+- FFmpeg is re-pinned to the FFmpeg-Builds autobuild-2026-11-30-12-45 build,
+  made without libzvbi. Its source pins, licence notices and source bundle
+  were rebuilt to match.
+
+Windows warnings
+----------------
+
+- "Windows protected your PC": choose More info, then Run anyway.
+- This release is not signed. On PCs where Windows' Smart App Control is on,
+  Windows may block it, and compatibility with Smart App Control has not been
+  verified. There is no way to allow a single app under Smart App Control. A
+  signed release is planned. We will update this note once it has been tested
+  with Smart App Control on.
+
+Coming from an earlier build
+----------------------------
+
+This is the first release with an installer. From this release on, each new
+version opens the data of the version before it. Older test builds are not
+supported.
+
+- Your library is used as it is; nothing about it changes.
+- Where things live. Settings: %APPDATA%\MediaManglers\workbench\. Library,
+  logs and cache: %LOCALAPPDATA%\MediaManglers\Workbench\. Speech models:
+  %USERPROFILE%\.cache\whisper\. The installed program and the portable ZIP use
+  the same folders, so run only one at a time.
+- To start again with default settings: close Media Manglers, rename the folder
+  %APPDATA%\MediaManglers\workbench to workbench-old, then start Media
+  Manglers. To go back, close it and rename the folder back. Nothing is deleted.
+
+Known limits
+------------
+
+- The Whisper model setting's help text says medium needs "about 8.9 GB",
+  while Start's question says "about 8.7 GB". Both come from the same measured
+  figure.
+- In Settings > Dependencies, a row with a button also shows a dash beside
+  the button.

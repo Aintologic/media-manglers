@@ -78,7 +78,7 @@ class WorkbenchBuildIdentityTests(unittest.TestCase):
 
     def test_fallback_when_metadata_is_unavailable(self) -> None:
         identity = load_packaged_build_identity(Path("missing-build-identity.json"))
-        self.assertEqual(identity.display_identity, "v0.11.0 | PACKAGED | UNKNOWN | UNKNOWN")
+        self.assertEqual(identity.display_identity, "v0.12.0 | PACKAGED | UNKNOWN | UNKNOWN")
         self.assertEqual(identity.worktree_state, "UNKNOWN")
         self.assertEqual(dict(identity.details())["Full Git commit SHA"], "Unavailable")
         self.assertEqual(dict(identity.details())["Build date/time"], "Unavailable")
