@@ -2285,6 +2285,22 @@ function Download-DirectAudioFile {
     return $destinationPath
 }
 
+function Get-WebDownloadBlockedText {
+    # The plain-English reason when yt-dlp's output says YouTube refused the download from this network ("Sign in
+    # to confirm you're not a bot"); "" for any other failure. Word for word web_tools.download_blocked_text and
+    # Video Mangler's copy (tests/test_youtube_download_blocked.py keeps the three equal). Matched on plain letters
+    # only: the apostrophe may arrive curly or changed by the console's code page.
+    param([string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return ""
+    }
+    if ($Text -match '(?i)confirm\s+you.{0,3}re\s+not\s+a\s+bot') {
+        return "YouTube blocked the download from this network: it asked to confirm that you are not a bot, and Media Manglers cannot sign in to YouTube. Download the video yourself, then choose the downloaded file as the source instead of the web address."
+    }
+    return ""
+}
+
 function Invoke-RemoteAudioDownload {
     param(
         [string]$SourceUrl,
@@ -2407,6 +2423,10 @@ function Invoke-RemoteAudioDownload {
 
     if ($downloadedPaths.Count -eq 0) {
         if ($result.ExitCode -ne 0) {
+            $blockedText = Get-WebDownloadBlockedText -Text ([string]$result.StdErr + "`n" + [string]$result.StdOut)
+            if (-not [string]::IsNullOrWhiteSpace($blockedText)) {
+                throw $blockedText
+            }
             throw ("yt-dlp audio download ({0}) failed with exit code {1}. See script_run.log." -f $sourceKind, $result.ExitCode)
         }
 

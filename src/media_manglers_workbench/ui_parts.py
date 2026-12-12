@@ -13,6 +13,7 @@
 - ``PageStack``: the page area; each page sits in a scroll area, so large text scrolls instead of
   squeezing or cutting off controls.
 - ``polish_views``: the selection bar and row height of tables and trees.
+- ``folder_field``: a folder you can type, with a Browse… button beside it that opens Windows' folder picker.
 - ``warn``: every warning pop-up, shown as before and also written to the Workbench log (224, F1).
 """
 
@@ -22,17 +23,20 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (QCoreApplication, QDir, QEvent, QEventLoop, QObject, QPoint, QRect, QSize, Qt, QTimer,
+                            Signal)
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
     QBoxLayout,
     QButtonGroup,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLayout,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -1074,6 +1078,31 @@ def polish_forms(root: QWidget) -> None:
             continue
         form.setProperty("formsPolished", True)
         theme.keep_scaled(form, "setHorizontalSpacing", 16)
+
+
+def folder_field(edit: QLineEdit, *, title: str) -> tuple[QWidget, QPushButton]:
+    """A folder field you can still type in, with a secondary Browse… button beside it that opens Windows' folder
+    picker at the folder typed (or the one the field shows greyed when empty). The chosen folder replaces the text,
+    written the Windows way; cancelling the picker changes nothing. Returns the row to add to a form, and the button.
+    """
+
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    theme.keep_scaled(layout, "setSpacing", 8)
+    layout.addWidget(edit, 1)
+    button = QPushButton("Browse…")
+    button.setToolTip(f"Choose the {title[:1].lower()}{title[1:]} in a folder window. You can also type it.")
+
+    def browse() -> None:
+        start = edit.text().strip() or edit.placeholderText().strip()
+        chosen = QFileDialog.getExistingDirectory(row, f"Choose the {title[:1].lower()}{title[1:]}", start)
+        if chosen:
+            edit.setText(QDir.toNativeSeparators(chosen))
+
+    button.clicked.connect(browse)
+    layout.addWidget(button)
+    return row, button
 
 
 def polish_views(root: QWidget) -> None:

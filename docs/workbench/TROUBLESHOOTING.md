@@ -102,6 +102,22 @@ meanwhile. Provider errors such as HTTP 403 are shown against the failed URL;
 other queued URLs continue when possible. See
 [Web videos: yt-dlp and Deno](DEPENDENCIES_SETUP.md#web-videos-yt-dlp-and-deno).
 
+### YouTube blocked the download
+
+Sometimes YouTube refuses to hand a video to a program until someone proves
+they are not a bot by signing in. That video's download then stops with the
+message below; other web addresses in the same run carry on:
+
+> YouTube blocked the download from this network: it asked to confirm that you
+> are not a bot, and Media Manglers cannot sign in to YouTube. Download the
+> video yourself, then choose the downloaded file as the source instead of the
+> web address.
+
+Trying again straight away does not help, so the app does not try again. It
+usually depends on the network you are on rather than on the video. Download
+the video in your browser or another program you trust, then start the review
+again with the downloaded file as the source.
+
 ### Python Whisper and PyTorch
 
 With Media Manglers' own Python, Whisper and PyTorch rows that say speech

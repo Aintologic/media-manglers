@@ -3512,6 +3512,22 @@ function Get-ExternalFailureSummary {
     return $summary
 }
 
+function Get-WebDownloadBlockedText {
+    # The plain-English reason when yt-dlp's output says YouTube refused the download from this network ("Sign in
+    # to confirm you're not a bot"); "" for any other failure. Word for word web_tools.download_blocked_text, which
+    # the Workbench uses (tests/test_youtube_download_blocked.py keeps the two equal). Matched on plain letters only:
+    # the apostrophe may arrive curly or changed by the console's code page.
+    param([string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return ""
+    }
+    if ($Text -match '(?i)confirm\s+you.{0,3}re\s+not\s+a\s+bot') {
+        return "YouTube blocked the download from this network: it asked to confirm that you are not a bot, and Media Manglers cannot sign in to YouTube. Download the video yourself, then choose the downloaded file as the source instead of the web address."
+    }
+    return ""
+}
+
 function Get-MMRunControl {
     # 114/115: the Workbench's skip/pause requests. Read at most once a
     # second; a half-written file keeps the last good state.
@@ -4656,6 +4672,11 @@ function Invoke-RemoteVideoDownload {
         }
 
         $failureSummary = Get-ExternalFailureSummary -StdOut $result.StdOut -StdErr $result.StdErr
+        # YouTube's bot check answers every try the same way, so trying again only adds waiting.
+        if (-not [string]::IsNullOrWhiteSpace((Get-WebDownloadBlockedText -Text ([string]$result.StdErr + "`n" + [string]$result.StdOut)))) {
+            Write-Log ("Web video download attempt {0} of {1}: YouTube refused the download from this network (its bot check); not trying again." -f $downloadAttempt, $downloadMaxAttempts) "WARN"
+            break
+        }
         if ($downloadAttempt -lt $downloadMaxAttempts) {
             $retryDelaySeconds = 5 * $downloadAttempt
             $failureDetail = if ([string]::IsNullOrWhiteSpace($failureSummary)) {
@@ -4691,13 +4712,26 @@ function Invoke-RemoteVideoDownload {
         )
     }
 
+    $blockedText = if ($result.ExitCode -ne 0) {
+        Get-WebDownloadBlockedText -Text ([string]$result.StdErr + "`n" + [string]$result.StdOut)
+    }
+    else {
+        ""
+    }
+
     if ($downloadedPaths.Count -eq 0) {
+        if (-not [string]::IsNullOrWhiteSpace($blockedText)) {
+            throw $blockedText
+        }
         throw "yt-dlp finished without producing a supported local video file in $sessionFolder"
     }
 
     if ($result.ExitCode -ne 0) {
         if ($sourceKind -eq "playlist") {
             Write-Log ("yt-dlp reported some playlist entries as unavailable or inaccessible. Continuing with {0} downloaded video(s)." -f $downloadedPaths.Count) "WARN"
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($blockedText)) {
+            throw $blockedText
         }
         else {
             $failureSummary = Get-ExternalFailureSummary -StdOut $result.StdOut -StdErr $result.StdErr

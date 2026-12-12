@@ -49,6 +49,30 @@ DENO_MINIMUM = (2, 3, 0)
 YTDLP_STALE_DAYS = 90
 
 
+# When YouTube refuses a download from this network, yt-dlp says "Sign in to confirm you're not a bot" and points to
+# command-line options for signing in, which Media Manglers does not offer. Matched on plain letters only: the
+# apostrophe may arrive curly, or changed by a console's code page, on its way through the scripts. The scripts'
+# own failure line carries the plain words below instead (with Debug details off, yt-dlp's words never reach the
+# Workbench), so those words count too.
+_BOT_CHECK = re.compile(
+    r"confirm\s+you.{0,3}re\s+not\s+a\s+bot|YouTube\s+blocked\s+the\s+download\s+from\s+this\s+network",
+    re.IGNORECASE,
+)
+DOWNLOAD_BLOCKED_TEXT = (
+    "YouTube blocked the download from this network: it asked to confirm that you are not a bot, and Media Manglers "
+    "cannot sign in to YouTube. Download the video yourself, then choose the downloaded file as the source instead "
+    "of the web address."
+)
+
+
+def download_blocked_text(text: str) -> str:
+    """The plain-English reason when ``text`` (what yt-dlp printed, or a script's failure line that already says it)
+    says YouTube refused the download from this network; "" for any other failure. The scripts keep the same words
+    in ``Get-WebDownloadBlockedText``."""
+
+    return DOWNLOAD_BLOCKED_TEXT if _BOT_CHECK.search(str(text or "")) else ""
+
+
 class WebToolRefused(RuntimeError):
     """A web tool was not downloaded or put in place, for a reason trying again at once does not change. The copy
     already there (if any) was left exactly as it was."""

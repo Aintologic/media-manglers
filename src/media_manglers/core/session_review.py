@@ -834,6 +834,24 @@ def _unassigned_markdown(session: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+# Every prompt for the operator's AI agent opens with this (the Workbench's own prompts too): an answer that was right
+# but full of timestamps, file paths and attachment lists was too technical for the operator to act on.
+PLAIN_ENGLISH_REPLY = """## Answer In Plain English
+
+The operator who made this recording reads your answer. Write it in plain English,
+for a person rather than for another program, in this order:
+
+1. **What you found**, in everyday words: each problem or request in one or two
+   sentences, and which project it belongs to.
+2. **What the operator needs to decide first**, one question at a time, with
+   your recommendation.
+3. **The details**, after that: the issue drafts, timestamps, file paths,
+   evidence lists, confidence and duplicate checks that "What To Produce" asks for.
+
+Keep timestamps, file paths and file lists out of the first two parts, and
+explain any technical term you cannot avoid."""
+
+
 DETECTION_CAVEAT = """## How This Package Was Built (read this first)
 
 The candidate list here was produced by a deterministic marker scan: it looks
@@ -875,8 +893,9 @@ Then:
 - List separately anything you found that the marker scan missed.
 - List anything too ambiguous to file, with the question you need answered.
 
-**Present all of this to the operator and stop. Do not create, edit or comment
-on any GitHub issue until the operator approves the list.**
+**Present all of this to the operator, in the order "Answer In Plain English"
+gives, and stop. Do not create, edit or comment on any GitHub issue
+until the operator approves the list.**
 
 Before any public write, strip machine-local paths and unrelated personal
 content. Do not upload evidence files unless the operator approves a specific
@@ -922,6 +941,10 @@ def _session_prompt(
 ) -> str:
     root_block = package_root or "(unknown - ask the operator where the package is)"
     return f"""# {agent_name}: find the operator's bug reports in this session
+
+{PLAIN_ENGLISH_REPLY}
+
+## Your Task
 
 The operator recorded a sim-racing session and narrated aloud. Somewhere in that
 narration they described defects in software they wrote. Find them all and draft the

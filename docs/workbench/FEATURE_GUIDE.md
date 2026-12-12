@@ -316,6 +316,12 @@ app**. **Settings > Video player > Play videos with** sets the usual choice.
 - **Text size** (Settings > General / Startup): **100%**, **110%**, **125%** or
   **150%**, for the whole app at once. **Ctrl+Plus**, **Ctrl+Minus** and
   **Ctrl+0** change it on any page and in the player.
+- **Theme** (Settings > General / Startup): **Dark**, **Light** or **System**.
+  System follows Windows: in dark mode the app uses its Dark colours, in light
+  mode its Light colours, and it changes over by itself when Windows does.
+- **Folders** (Settings > General / Startup and Advanced / Diagnostics): the
+  input, output, cache, log and temporary files folders each have a
+  **Browse…** button that picks the folder in a window; you can still type it.
 - **Cache folder** (Settings > General / Startup). Waveforms and sound levels
   that can be rebuilt, with a size cap and **Clear cache**. Clearing it never
   loses a decision or a label.

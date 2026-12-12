@@ -70,7 +70,7 @@ from .evidence import load_evidence_package
 from .metadata import WORKFLOW_CODEX_EVIDENCE
 from .play_targets import PlaySequence, PlayTarget
 from .prompts import build_session_prompt
-from .review_package import read_narration_index
+from .review_package import moment_seconds, read_narration_index
 from .recording_lists import (
     add_excluded,
     excluded_entries,
@@ -469,6 +469,70 @@ def results_headline(summary: RunSummary) -> str:
     return headline
 
 
+# The finished screen's "What was found": enough to recognise each moment, never the whole package.
+FOUND_RECORDINGS_SHOWN = 6
+FOUND_MOMENTS_SHOWN = 3
+FOUND_WORDS_SHOWN = 70
+
+
+def _clock(seconds: float) -> str:
+    """A time in a recording as the player shows it: 4:05, or 1:02:03 past the first hour."""
+
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def found_lines(package_root: Path | None) -> list[str]:
+    """What a run found, one line per recording: when the operator was talking, and how it began.
+
+    Read from the package's narration index, the same moments the prompt hands the AI agent. A
+    package without one (older, or nothing was said) gives no lines, and the screen keeps its counts.
+    """
+
+    index = read_narration_index(package_root) if package_root is not None else None
+    sources = [
+        source for source in (index.get("sources") or [] if isinstance(index, dict) else [])
+        if isinstance(source, dict) and any(isinstance(item, dict) for item in source.get("moments") or [])
+    ]
+    lines: list[str] = []
+    for source in sources[:FOUND_RECORDINGS_SHOWN]:
+        moments = [item for item in source.get("moments") or [] if isinstance(item, dict)]
+        shown = []
+        for moment in moments[:FOUND_MOMENTS_SHOWN]:
+            at = _clock(moment_seconds(moment.get("start_seconds"), moment.get("start")))
+            words = " ".join(str(moment.get("text") or "").split())
+            if len(words) > FOUND_WORDS_SHOWN:
+                words = words[: FOUND_WORDS_SHOWN - 1].rstrip() + "…"
+            shown.append(f'{at} "{words}"' if words else at)
+        name = str(source.get("source_filename") or "A recording")
+        line = f"{name}, {len(moments)} moment{'s' if len(moments) != 1 else ''}: " + "; ".join(shown)
+        if len(moments) > len(shown):
+            line += f"; and {len(moments) - len(shown)} more"
+        lines.append(line)
+    if len(sources) > FOUND_RECORDINGS_SHOWN:
+        more = len(sources) - FOUND_RECORDINGS_SHOWN
+        lines.append(f"and {more} more recording{'s' if more != 1 else ''}")
+    return lines
+
+
+def found_text(summary: "RunSummary") -> str:
+    """The finished screen's list of what was found, or "" when the package lists nothing."""
+
+    lines = found_lines(summary.package_root)
+    if summary.flagged_moments:
+        flagged = summary.flagged_moments
+        extra = (f"The app also marked {flagged} moment{'s' if flagged != 1 else ''} where your words sounded "
+                 "like a bug report or a request.")
+    else:
+        extra = ""
+    if not lines:
+        return extra
+    text = "What was found. Your AI agent reads every moment and suggests the bug reports:\n"
+    text += "\n".join(f"• {line}" for line in lines)
+    return f"{text}\n{extra}" if extra else text
+
+
 def _fit_to_what_they_show(table: QTableWidget) -> None:
     """237: every column but Recording as wide as what it shows now (and its header), so Recording,
     the widest, gets the rest instead of space kept for a message that may never appear. Every column
@@ -529,6 +593,8 @@ class BugReportsPage(QWidget):
         self.current_source = ""
         self.run_folder: Path | None = None
         self.summary: RunSummary | None = None
+        # What the finished screen says about the library (operator request): saved, or why not.
+        self.saved_text = ""
         self.started = 0.0
         self.prompts: dict[str, str] = {}
         # 115: a stopped run can be continued into the same package folder;
@@ -745,6 +811,18 @@ class BugReportsPage(QWidget):
         self.results_headline.setProperty("sectionTitle", True)
         self.results_headline.setWordWrap(True)
         card_layout.addWidget(self.results_headline)
+        # What the run found, recording by recording, and whether the library has it (operator request).
+        self.results_found = QLabel()
+        self.results_found.setObjectName("bugReportsFound")
+        self.results_found.setWordWrap(True)
+        self.results_found.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.results_found.hide()
+        card_layout.addWidget(self.results_found)
+        self.results_saved = QLabel()
+        self.results_saved.setObjectName("bugReportsSaved")
+        self.results_saved.setWordWrap(True)
+        self.results_saved.hide()
+        card_layout.addWidget(self.results_saved)
         self.results_detail = QLabel()
         self.results_detail.setWordWrap(True)
         self.results_detail.setProperty("muted", True)
@@ -804,9 +882,17 @@ class BugReportsPage(QWidget):
         next_steps.setWordWrap(True)
         next_steps.setProperty("muted", True)
         layout.addWidget(next_steps)
-        layout.addStretch(1)
+        # Straight under the card, not at the foot of a tall window, so the way back to the list is in
+        # sight when the run is done (operator request).
         again = QHBoxLayout()
-        again.addStretch(1)
+        # UI_RULES section 1: it keeps its name; it moved up here, where it is in sight.
+        self.again_button = QPushButton("Start over with other recordings")
+        self.again_button.setToolTip(
+            "Back to the list, to choose the recordings for the next package. This run's package stays in "
+            "its folder, and History keeps its log."
+        )
+        self.again_button.clicked.connect(self.start_over)
+        again.addWidget(self.again_button)
         self.fix_button = QPushButton("Fix and continue…")
         self.fix_button.setToolTip(
             "Go back to the list for this package, choose a voice track for a recording that could not be used, "
@@ -814,10 +900,9 @@ class BugReportsPage(QWidget):
         )
         self.fix_button.clicked.connect(self.fix_and_continue)
         again.addWidget(self.fix_button)
-        self.again_button = QPushButton("Start over with other recordings")
-        self.again_button.clicked.connect(self.start_over)
-        again.addWidget(self.again_button)
+        again.addStretch(1)
         layout.addLayout(again)
+        layout.addStretch(1)
         return view
 
     # Choosing recordings ---------------------------------------------------
@@ -927,6 +1012,47 @@ class BugReportsPage(QWidget):
                 f"{left_out} {noun} on your never-use list, so left out. "
                 "Use Never-use list… to allow them again."
             )
+
+    def add_from_elsewhere(self, paths: list[Path], *, source: str, missing: int = 0) -> Outcome:
+        """Recordings chosen on another page (the Raw bin), put on this page's list (operator request).
+
+        Refused while a run is going: its list is the run's. A finished run's screen goes back to the
+        list first, as Start over with other recordings does; that run's package stays in its folder.
+        With a stopped run waiting, they join its list, as Add recordings… does, and Continue finishes
+        it with them. ``missing``: how many the other page left out because they are not in their
+        folders. What happened is said on this page's status line.
+        """
+
+        if self.running:
+            return Outcome.failed("Find my bug reports is busy with a run.",
+                                  "Add these recordings when it has finished.")
+        finished_run = self.stack.currentIndex() == 2
+        if finished_run:
+            self.start_over()
+        elif self.stack.currentIndex() != 0:
+            self.stack.setCurrentIndex(0)
+        before = len(self.rows)
+        known = {row.path.resolve() for row in self.rows}
+        offered = [Path(path) for path in paths]
+        self.add_recordings(offered)
+        added = len(self.rows) - before
+        already = sum(1 for path in offered if path.resolve() in known)
+        said = self.status_sentence.text()
+        if added:
+            lead = f"Added {added} recording{'s' if added != 1 else ''} from {source}."
+        elif already:
+            lead = f"{'That recording is' if already == 1 else 'Those recordings are'} already on the list."
+        else:
+            lead = f"Nothing was added from {source}."
+        notes = []
+        if missing:
+            notes.append(f"{missing} {'recording is' if missing == 1 else 'recordings are'} missing from your "
+                         "folders, so left out.")
+        if finished_run:
+            notes.append("The last run's package stays in its folder, and History keeps its log.")
+        # The never-use sentence add_recordings may have written stays, after the lead.
+        self.status_sentence.setText(" ".join([lead, *notes, said]).strip())
+        return Outcome.done(lead)
 
     def remove_selected(self) -> None:
         selected = sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True)
@@ -1219,7 +1345,10 @@ class BugReportsPage(QWidget):
         except (OSError, sqlite3.Error, ValueError):
             pass
 
-    def _mark_processed(self, run_id: str = "") -> None:
+    def _mark_processed(self, run_id: str = "") -> str:
+        """Mark this run's recordings done, and say in one sentence whether that was saved, for the
+        finished screen (operator request): "" when there was nothing to mark."""
+
         stamp = datetime.now().strftime("%Y-%m-%d")
         # 244: "No narration found" is kept as its own outcome, with the run it came from.
         rows = [(str(row.path), "no_narration" if row.state == ROW_NO_NARRATION else "done")
@@ -1227,9 +1356,24 @@ class BugReportsPage(QWidget):
         lists = self._lists()
         try:
             mark_processed(lists, rows, day=stamp, run_id=run_id, by=PAGE_NAME)
-        except OSError:
-            pass
-        self._save_lists(lists)
+        except OSError as exc:
+            self._save_lists(lists)
+            reason = str(exc).strip().rstrip(".")
+            return (f"Not saved to your library. {reason + '. ' if reason else ''}These recordings may be "
+                    "offered again next time; the package itself is complete.")
+        saved = self._save_lists(lists)
+        if not rows:
+            return ""
+        count = len(rows)
+        noun = f"{count} recording{'s' if count != 1 else ''}"
+        them = "it" if count == 1 else "them"
+        if in_library(lists):
+            return (f"Saved to your library: {noun} marked as done on {stamp}, so Add newest leaves {them} out "
+                    "next time.")
+        if saved:
+            return f"Saved: {noun} marked as done on {stamp}, so Add newest leaves {them} out next time."
+        return (f"Not saved: {noun} could not be marked as done, because the settings file could not be "
+                "written. They may be offered again next time; the package itself is complete.")
 
     def _row_with_answer(self, row: RecordingRow) -> RecordingRow:
         """264: your answer for this recording, from any screen, and the line when it differs from what the app heard."""
@@ -1315,8 +1459,10 @@ class BugReportsPage(QWidget):
                         total += row.path.stat().st_size
                     except OSError:
                         pass
+                # The button's own name: Continue while a stopped package waits.
                 self.status_sentence.setText(
-                    f"{count} recording{'s' if count != 1 else ''} ready ({format_size(total)}). Press Find bug reports when you are ready."
+                    f"{count} recording{'s' if count != 1 else ''} ready ({format_size(total)}). "
+                    f"Press {self.start_button.text()} when you are ready."
                 )
             else:
                 self.status_sentence.setText("Choose the recordings you narrated.")
@@ -1431,6 +1577,7 @@ class BugReportsPage(QWidget):
         self.whisper_notice.setVisible(False)
         self.current_source = ""
         self.summary = None
+        self.saved_text = ""
         count = len(self.rows)
         if not self.host.start_external_run(
             command,
@@ -1748,7 +1895,10 @@ class BugReportsPage(QWidget):
         self.summary = summary
         if summary.status in {"complete", "complete_with_problems"}:
             # 114: "Add newest" leaves these out next time.
-            self._mark_processed(str(getattr(result, "run_id", "") or ""))
+            self.saved_text = self._mark_processed(str(getattr(result, "run_id", "") or ""))
+        else:
+            self.saved_text = ("Nothing was marked as done in your library, so these recordings will be offered "
+                               "again next time.")
         self.prompts = {}
         if summary.package_root is not None and summary.status != "nothing_usable":
             try:
@@ -1843,6 +1993,14 @@ class BugReportsPage(QWidget):
             details.append("")
             details.append(f"Package folder: {summary.package_root}")
         self.results_detail.setText("\n".join(details).strip())
+        found = found_text(summary)
+        self.results_found.setText(found)
+        self.results_found.setVisible(bool(found))
+        self.results_saved.setText(self.saved_text)
+        self.results_saved.setProperty("statusKind", "attention" if self.saved_text.startswith("Not saved") else "")
+        self.results_saved.style().unpolish(self.results_saved)
+        self.results_saved.style().polish(self.results_saved)
+        self.results_saved.setVisible(bool(self.saved_text))
         has_prompt = bool(self.prompts)
         self.fix_button.setVisible(any(row.state == ROW_FAILED for row in self.rows) or bool(summary.problems))
         self.copy_claude_button.setEnabled(has_prompt)
@@ -1890,6 +2048,7 @@ class BugReportsPage(QWidget):
         self._clear_waveforms_line()
         self.rows = []
         self.summary = None
+        self.saved_text = ""
         self.prompts = {}
         self._render_choose_table()
         self.stack.setCurrentIndex(0)

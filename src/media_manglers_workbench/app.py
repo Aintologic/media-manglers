@@ -194,6 +194,7 @@ from .ui_parts import (
     WrappingTabStrip,
     bind_action,
     float_at_top,
+    folder_field,
     line_icon,
     polish_forms,
     polish_views,
@@ -1430,6 +1431,11 @@ class WorkbenchWindow(QMainWindow):
         # 237: the saved text size is restored before anything is built, so every page starts at it.
         apply_theme(QApplication.instance(), str(self.app_settings.get("theme") or "Dark"),
                     normalize_text_size(self.app_settings.get(TEXT_SIZE_KEY)))
+        # The System theme follows Windows while the app is open too, as when Windows changes at dusk. Qt has the
+        # signal from 6.5; with an older PySide6 the theme is read again at the next start.
+        self._windows_theme_signal = getattr(QApplication.instance().styleHints(), "colorSchemeChanged", None)
+        if self._windows_theme_signal is not None:
+            self._windows_theme_signal.connect(self.follow_windows_theme)
 
         self._build_shell()
         self._build_pages()
@@ -1647,6 +1653,16 @@ class WorkbenchWindow(QMainWindow):
         self.raw_bin_page = RawBinPage(self)
         return self.raw_bin_page
 
+    def find_bug_reports_in(self, paths: list[Path], *, source: str = "the Raw bin", missing: int = 0) -> Outcome:
+        """Recordings chosen on another page, handed to Find my bug reports, which then opens (operator
+        request). Nothing starts: the operator presses Find bug reports there. ``missing``: how many the
+        other page left out, for that page's status line."""
+
+        outcome = self.bug_reports_page.add_from_elsewhere(paths, source=source, missing=missing)
+        if outcome.kind != "failed":
+            self.navigate(BUG_REPORTS_PAGE)
+        return outcome
+
     def _build_shortcuts(self) -> None:
         new_review = QAction(self)
         new_review.setShortcut(QKeySequence("Ctrl+N"))
@@ -1721,6 +1737,13 @@ class WorkbenchWindow(QMainWindow):
         self.save_app_settings()
         if hasattr(self, "settings_text_size_feedback"):
             self.settings_text_size_feedback.done(f"Text size {size}%. Saved.")
+
+    def follow_windows_theme(self, *_scheme: Any) -> None:
+        """Windows switched between light and dark: with the System theme the app follows, in its own colours."""
+
+        theme = str(self.app_settings.get("theme") or "Dark")
+        if theme.strip().lower() == "system":
+            apply_theme(QApplication.instance(), theme)
 
     # Jobs on the shared runner (237) ---------------------------------------
 
@@ -8888,6 +8911,8 @@ class WorkbenchWindow(QMainWindow):
         )
         tabs = QTabWidget()
         self.settings_tabs = tabs
+        # The Browse… button beside each folder field, by setting key (_settings_folder_row).
+        self.settings_browse_buttons: dict[str, QPushButton] = {}
         tabs.addTab(self._build_general_settings_tab(), "General / Startup")
         tabs.addTab(self._build_profiles_settings_tab(), "Profiles")
         tabs.addTab(self._build_dependency_settings_tab(), "Dependencies")
@@ -8947,17 +8972,22 @@ class WorkbenchWindow(QMainWindow):
         self.settings_theme_combo = WheelSafeComboBox()
         for value in ("Dark", "Light", "System"):
             self.settings_theme_combo.addItem(value, value)
+        self.settings_theme_combo.setToolTip(METADATA_BY_KEY["theme"].tooltip)
         form.addRow("Startup page", self.settings_startup_page_combo)
         form.addRow("Default workflow", self.settings_default_workflow_combo)
         form.addRow("Default profile", self.settings_default_profile_combo)
-        form.addRow("Default input folder", self.settings_default_input_edit)
-        form.addRow("Default output folder", self.settings_default_output_edit)
+        # Every folder here can be typed or chosen with Browse… beside it.
+        form.addRow("Default input folder", self._settings_folder_row(
+            "default_input_folder", self.settings_default_input_edit, "Default input folder"))
+        form.addRow("Default output folder", self._settings_folder_row(
+            "output_folder", self.settings_default_output_edit, "Default output folder"))
         # 220: one cache folder for everything that can be rebuilt; clearing it loses no tag or decision.
         self.settings_cache_folder_edit = QLineEdit()
         self.settings_cache_folder_edit.setObjectName("settingsCacheFolder")
         self.settings_cache_folder_edit.setPlaceholderText(str(app_cache.default_cache_root()))
         self.settings_cache_folder_edit.setToolTip(METADATA_BY_KEY["cache_folder"].tooltip)
-        form.addRow("Cache folder", self.settings_cache_folder_edit)
+        form.addRow("Cache folder", self._settings_folder_row(
+            "cache_folder", self.settings_cache_folder_edit, "Cache folder"))
         cache_row = QHBoxLayout()
         self.settings_cache_size = WheelSafeSpinBox()
         self.settings_cache_size.setRange(1, 1000)
@@ -9207,11 +9237,20 @@ class WorkbenchWindow(QMainWindow):
                     done="Done")
         form.addRow("Application root", self.settings_repo_root)
         form.addRow("Processing script", self.settings_script_path)
-        form.addRow("Log folder", self.settings_log_folder)
-        form.addRow("Temporary files folder", self.settings_temp_folder)
+        form.addRow("Log folder", self._settings_folder_row("log_folder", self.settings_log_folder, "Log folder"))
+        form.addRow("Temporary files folder", self._settings_folder_row(
+            "temp_folder", self.settings_temp_folder, "Temporary files folder"))
         form.addRow("Cleanup retention days", self.settings_retention)
         form.addRow("", cleanup)
         return panel
+
+    def _settings_folder_row(self, key: str, edit: QLineEdit, title: str) -> QWidget:
+        """A Settings folder field with Browse… beside it (``ui_parts.folder_field``); the button is kept by key."""
+
+        row, button = folder_field(edit, title=title)
+        button.setObjectName(f"settingsBrowse_{key}")
+        self.settings_browse_buttons[key] = button
+        return row
 
     def _load_settings_controls(self) -> None:
         if not hasattr(self, "settings_startup_page_combo"):
@@ -10396,6 +10435,14 @@ class WorkbenchWindow(QMainWindow):
             self.records.close()
             self.records = None
         self._write_workbench_log("Workbench closed.")
+        # A closed window no longer follows Windows: it would set the theme of whatever window is open next.
+        signal = getattr(self, "_windows_theme_signal", None)
+        if signal is not None:
+            try:
+                signal.disconnect(self.follow_windows_theme)
+            except (RuntimeError, TypeError):
+                pass
+            self._windows_theme_signal = None
         event.accept()
 
     def start_model_download(self, models: list[str]) -> bool:

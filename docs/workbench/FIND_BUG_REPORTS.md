@@ -15,6 +15,15 @@ On **Home**, choose **Choose recordings** (or **Bugs** in the left rail).
 - **Add recordings…** opens a file picker; select as many as you like.
 - **Add newest** adds the newest recordings from your recordings folder.
 - You can also drag recordings from Explorer onto the list.
+- In the **Raw bin**, select recordings, right-click and choose **Find my bug
+  reports in these recordings** (or **in this recording**). They go on this
+  list and this page opens; nothing starts until you press **Find bug
+  reports**. A recording missing from your folders cannot be sent; when some
+  of the selection is missing, the rest are sent and this page says how many
+  were left out. While a run is going the Raw bin says so and leaves the list
+  alone. If this page is showing a finished run, it goes back to the list
+  first (that run's package stays in its folder). If a stopped run is waiting
+  to continue, they join its list and **Continue** finishes it with them.
 - Double-click a recording to play it, here and in the list shown while the
   run is going. Right-click also offers **Play** and **Play with**; see
   [the built-in player](REVIEW_PLAYER.md).
@@ -169,6 +178,17 @@ The run ends on the results screen:
 
 ![Results screen with copy-prompt buttons](images/find-bug-reports-results.png)
 
+- **What was found** lists each recording with the moments you were talking:
+  when each one starts and how it begins, for example
+  *a.mkv, 4 moments: 0:05 "the fuel number should be bigger"; 2:05 "the pit
+  limiter light is wrong"; …; and 1 more*. Your AI agent reads every moment
+  and suggests the bug reports; this list is so you can see what it will get.
+- The next line says whether the recordings were saved to your library as
+  done, for example *Saved to your library: 2 recordings marked as done on
+  2026-12-12, so Add newest leaves them out next time.* The Raw bin's
+  **Mined** column then shows the ones it lists as mined. If the library could not save it, the line says so in orange
+  and why; the package itself is still complete. A run that built nothing marks
+  nothing as done, and says so.
 - **Copy prompt for Claude Code** or **Copy prompt for Codex**, then paste it
   into that agent. The prompt contains the package's real folder path and your
   project list, so it works as pasted.
@@ -182,6 +202,9 @@ The run ends on the results screen:
   `Building the waveforms for the player (1 of 3)…` and then
   `Waveforms ready for 3 of 3 recordings.` Starting another run stops it, and
   it carries on later.
+- **Start over with other recordings**, straight under the card, goes back to
+  the list to choose the next batch. This run's package stays in its folder, and History
+  keeps its log.
 
 A recording with no narration is a normal result, not a problem: the run still
 ends as **Done**, for example *Done. 2 of 3 recordings had narration; 1 had
