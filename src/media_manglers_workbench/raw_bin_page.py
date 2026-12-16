@@ -217,7 +217,8 @@ class RawBinPage(QWidget):
         layout.addWidget(self.table, 1)
         opener = getattr(host, "video_opener", None)
         if opener is not None:
-            opener.attach(self.table, self._targets_for, label="Raw bin")
+            # The right-click menu: the player's entries, then Find my bug reports for the selection.
+            opener.attach(self.table, self._targets_for, label="Raw bin", extra_actions=self._add_row_actions)
 
         actions = QHBoxLayout()
         self.play_button = QPushButton("Play")
@@ -588,6 +589,50 @@ class RawBinPage(QWidget):
                                   "Tick Show missing off, or put the recording back in its folder.")
         opener.open(self.target_for(row), player=PLAYER_INTERNAL)
         return Outcome.done("Playing in the player")
+
+    # Find my bug reports (operator request) -------------------------------------------------------
+
+    def _rows_for_menu(self, index: QModelIndex) -> list[dict[str, Any]]:
+        """The recordings a right-click is about: the selection, or only the clicked row when it is not
+        part of the selection."""
+
+        item = self.table.item(index.row(), COL_NAME)
+        clicked = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        ids = self.selected_ids()
+        if clicked is not None and int(clicked) not in ids:
+            ids = [int(clicked)]
+        return [row for row in (self._row_for(recording_id) for recording_id in ids) if row is not None]
+
+    def _add_row_actions(self, menu: QMenu, index: QModelIndex) -> None:
+        if not callable(getattr(self.host, "find_bug_reports_in", None)):
+            return
+        rows = self._rows_for_menu(index)
+        here = [Path(str(row.get("path") or "")) for row in rows if not row.get("missing")]
+        if not here:
+            text = "Find my bug reports (missing from your folders)"
+        elif len(here) == 1:
+            text = "Find my bug reports in this recording"
+        else:
+            text = f"Find my bug reports in these {len(here)} recordings"
+        action = menu.addAction(text)
+        action.setObjectName("rawBinFindBugReports")
+        # It puts them on that page's list and opens it; nothing starts until Find bug reports is pressed there.
+        action.setEnabled(bool(here))
+        action.triggered.connect(lambda _checked=False, chosen=here, gone=len(rows) - len(here):
+                                 self.find_bug_reports(chosen, missing=gone))
+
+    def find_bug_reports(self, paths: list[Path], *, missing: int = 0) -> Outcome:
+        """Hand these recordings to Find my bug reports; the window opens that page when they are on its list."""
+
+        finder = getattr(self.host, "find_bug_reports_in", None)
+        if not paths or not callable(finder):
+            return Outcome.quiet()
+        # The page that opens says how many were left out: this page is out of sight by then.
+        outcome = finder(paths, source="the Raw bin", missing=missing)
+        if outcome.kind == "failed":
+            self.actions_feedback.failed(outcome.text, outcome.next_step)
+            self._say(f"{outcome.text} {outcome.next_step}".strip(), "attention")
+        return outcome
 
     # Scans --------------------------------------------------------------------------------------
 

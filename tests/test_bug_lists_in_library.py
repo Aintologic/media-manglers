@@ -29,7 +29,14 @@ from media_manglers.core.recording_records import Records  # noqa: E402
 from tests.test_recording_marks import store_copy, write_recording  # noqa: E402
 from tests.test_review_player import SESSION_ONE, SESSION_TWO, FakePage, WindowTestCase  # noqa: E402
 
-TODAY = datetime.now().strftime("%Y-%m-%d")
+
+def today() -> str:
+    """Today's date as the page writes it, worked out when a test checks it: a date worked out once when this
+    file loads goes stale when a suite run crosses midnight."""
+
+    return datetime.now().strftime("%Y-%m-%d")
+
+
 # The settings keys the lists and the stopped run were kept in (114, 115).
 EXCLUDED_KEY = "bug_report_excluded_recordings"
 LIST_KEYS = (EXCLUDED_KEY, "bug_report_processed_recordings", "bug_report_stopped_run")
@@ -69,7 +76,7 @@ class BugsPageLibraryTests(unittest.TestCase):
             self.assertNotIn(key, saved)
             self.assertNotIn(key, window.app_settings)
         self.assertIn(str(a.resolve()).lower(), window.records.never_use_keys())
-        self.assertEqual(window.records.done_on(b.resolve()), TODAY)
+        self.assertEqual(window.records.done_on(b.resolve()), today())
 
         page.start_over()
         page.newest_count.setValue(5)
@@ -81,7 +88,7 @@ class BugsPageLibraryTests(unittest.TestCase):
         page.include_done_check.setChecked(True)
         page.add_newest_recordings()
         self.assertEqual([row.path.name for row in page.rows], ["b.mkv"], "never-use still wins")
-        self.assertEqual(page.table.item(0, 3).text(), f"Done on {TODAY}")
+        self.assertEqual(page.table.item(0, 3).text(), f"Done on {today()}")
 
     def test_a_recording_whose_identical_copy_was_mined_counts_as_done(self) -> None:
         window = self._window()
@@ -103,7 +110,7 @@ class BugsPageLibraryTests(unittest.TestCase):
         page.add_newest_recordings()
         self.assertEqual(page.rows, [], "the identical copy was mined already")
         page.add_recordings([here])
-        self.assertEqual(page.table.item(0, 3).text(), f"Done on {TODAY}")
+        self.assertEqual(page.table.item(0, 3).text(), f"Done on {today()}")
         page.table.selectRow(0)
         page.never_use_selected()
         self.assertNotIn(str(copy.resolve()).lower(), window.records.never_use_keys(), "never use stays per copy")
@@ -124,7 +131,7 @@ class BugsPageLibraryTests(unittest.TestCase):
         self.assertEqual(outcomes, ["no_narration"])
         page.start_over()
         page.add_recordings([b])
-        self.assertEqual(page.table.item(0, 3).text(), f"Done on {TODAY}")
+        self.assertEqual(page.table.item(0, 3).text(), f"Done on {today()}")
 
     def test_the_never_use_list_dialog_reads_the_library_and_allow_again_takes_one_off(self) -> None:
         window = self._window()

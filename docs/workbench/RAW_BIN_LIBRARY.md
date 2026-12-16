@@ -127,6 +127,18 @@ bug reports did is personal: it is never in the export below.
 
 The app never deletes a recording. **Delete candidate** is a mark for you.
 
+## Find my bug reports from here
+
+Select the recordings you talked in, right-click and choose **Find my bug
+reports in these recordings** (or **in this recording**). They are put on
+[Find my bug reports](FIND_BUG_REPORTS.md)' list and that page opens; nothing
+starts until you press **Find bug reports** there. A right-click on a recording
+outside the selection is about that recording alone. A recording missing from
+your folders cannot be sent: the rest of the selection is, and Find my bug
+reports says how many were left out. While a bug-report run is going the Raw
+bin says so instead. When the run is done, the **Mined** column shows those
+recordings as **Bugs** (or **Bugs: no narration**).
+
 ## Play
 
 **Play** (or double-click) opens the recording in the built-in player at its

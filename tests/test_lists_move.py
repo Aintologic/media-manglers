@@ -38,8 +38,6 @@ from tests.test_workbench_review_media_inbox import _ready_resources  # noqa: E4
 NEVER = "bug_report_excluded_recordings"
 DONE = "bug_report_processed_recordings"
 STOPPED = "bug_report_stopped_run"
-TODAY = date.today().isoformat()
-YESTERDAY = (date.today() - timedelta(days=1)).isoformat()
 
 
 def write_settings(path: Path, settings: dict) -> bytes:
@@ -158,6 +156,10 @@ class MoveTests(_MoveCase):
         self.assertEqual(self._move()["status"], "nothing")
 
     def test_an_old_done_entry_is_tied_to_a_recording_only_when_the_library_proves_it(self) -> None:
+        # Worked out when the test runs, as the library's own "first seen" day is: a date worked out once when this
+        # file loads goes stale when a suite run crosses midnight.
+        today = date.today().isoformat()
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
         watched = self.root / "watched"
         proven = write_recording(watched / "proven.mkv", seed=1)
         too_new = write_recording(watched / "first-seen-later.mkv", seed=2)
@@ -170,18 +172,18 @@ class MoveTests(_MoveCase):
         store_copy(self.records, twin_of_too_new, self.root / "backup")
         os.utime(touched, ns=(touched.stat().st_atime_ns, touched.stat().st_mtime_ns + 5_000_000_000))
         write_settings(self.settings, {**self.others, DONE: {
-            str(proven): TODAY, str(too_new): YESTERDAY, str(touched): TODAY, "Q:\\Gone\\not-known.mkv": TODAY}})
+            str(proven): today, str(too_new): yesterday, str(touched): today, "Q:\\Gone\\not-known.mkv": today}})
 
         counts = self._move()["counts"][DONE]
 
         self.assertEqual((counts["tied_to_a_recording"], counts["old_list"]), (1, 3))
         dates = self.records.done_dates()
-        self.assertEqual(dates[str(twin).lower()], TODAY, "a proven entry is shared with the identical copy")
+        self.assertEqual(dates[str(twin).lower()], today, "a proven entry is shared with the identical copy")
         self.assertNotIn(str(twin_of_too_new).lower(), dates, "an old entry is never shared")
         # Every old entry still works by its path, exactly as before.
-        for path, day in ((proven, TODAY), (too_new, YESTERDAY), (touched, TODAY)):
+        for path, day in ((proven, today), (too_new, yesterday), (touched, today)):
             self.assertEqual(dates[str(path).lower()], day)
-        self.assertEqual(dates["q:\\gone\\not-known.mkv"], TODAY)
+        self.assertEqual(dates["q:\\gone\\not-known.mkv"], today)
         mined = {Path(row["path"]).name: row["mined"] for row in self.records.list_recordings()}
         self.assertEqual(mined["proven.mkv"], "Bugs")
         self.assertEqual(mined["proven-copy.mkv"], "Bugs")

@@ -104,6 +104,16 @@ class WordingTests(unittest.TestCase):
         self.assertIn("No Whisper model fits", none_fit)
         self.assertIn("start anyway", none_fit)
 
+    def test_the_setting_help_and_starts_question_give_medium_the_same_size(self) -> None:
+        # They said 8.9 GB and 8.7 GB for the same measured figure (divided by 1,000 in one place, 1,024 in the
+        # other); the help text now reads it from here, as Start's question does.
+        help_text = next(item.tooltip for item in SETTING_METADATA if item.key == "whisper_model")
+        size = whisper_fit.gb_text(whisper_fit.need_mb("medium"))
+        self.assertEqual(size, "8.7 GB")
+        self.assertIn(f"Medium needs about {size} of free memory", help_text)
+        self.assertIn(f"medium needs about {size}", whisper_fit.memory_short_text("medium", 4000, "small"))
+        self.assertNotIn("8.9 GB", help_text)
+
     def test_download_sizes_read_as_people_say_them(self) -> None:
         self.assertEqual(whisper_fit.download_text("base.en"), "145 MB")
         self.assertEqual(whisper_fit.download_text("small"), "484 MB")

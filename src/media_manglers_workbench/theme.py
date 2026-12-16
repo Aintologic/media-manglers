@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from string import Template
+import sys
 from typing import Any
 
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
@@ -630,24 +631,64 @@ def _light_palette() -> QPalette:
     return _palette(LIGHT_TOKENS)
 
 
+def windows_apps_use_light_theme() -> bool | None:
+    """Windows' own "Choose your app mode" (Settings > Personalization > Colors): True for Light, False for Dark,
+    None where it is not known (not Windows, or the setting is not there)."""
+
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg  # noqa: PLC0415 - Windows only
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            value, _kind = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return bool(value)
+    except (OSError, ValueError):
+        return None
+
+
+def system_theme(app: QApplication | None = None) -> str:
+    """"dark" or "light": the app mode Windows is set to, as Qt reports it; Windows' own setting when Qt cannot
+    tell; the app's default, Dark, when neither says."""
+
+    scheme = ""
+    hints = app.styleHints() if app is not None else None
+    # Qt says it from 6.5; an older PySide6 falls through to Windows' own setting.
+    reported = getattr(hints, "colorScheme", None) if hints is not None else None
+    if callable(reported):
+        scheme = str(getattr(reported(), "name", ""))
+    if scheme in {"Dark", "Light"}:
+        return scheme.lower()
+    light = windows_apps_use_light_theme()
+    if light is None:
+        return "dark"
+    return "light" if light else "dark"
+
+
+def resolve_theme(app: QApplication | None, theme: str) -> str:
+    """The palette a theme setting draws with: "dark" or "light". System follows Windows (``system_theme``)."""
+
+    chosen = (theme or "Dark").strip().lower()
+    if chosen == "system":
+        return system_theme(app)
+    return "light" if chosen == "light" else "dark"
+
+
 def apply_theme(app: QApplication, theme: str, text_size: Any = None) -> None:
-    """Apply a theme ("Dark", "Light" or "System") at a text size; ``None`` keeps the text size in use."""
+    """Apply a theme ("Dark", "Light" or "System") at a text size; ``None`` keeps the text size in use.
+
+    System draws with the app's own Dark or Light colours, whichever matches the app mode Windows is set to, so it
+    looks exactly like the theme of that name (it used to draw with Qt's plain colours, an in-between look)."""
 
     app.setStyle("Fusion")
     _STATE["dpi"], _STATE["dpr"] = screen_metrics()
     if text_size is not None:
         _STATE["scale"] = normalize_text_size(text_size) / 100.0
     percent = int(round(text_scale() * 100))
-    resolved = (theme or "Dark").strip().lower()
-    if resolved == "system":
-        # The system's own colours and controls; only the text size follows the setting.
-        _STATE["theme"] = "dark" if app.styleHints().colorScheme().name == "Dark" else "light"
-        app.setPalette(app.style().standardPalette())
-        app.setStyleSheet(f'QWidget {{ font-family: "{FONT_FAMILY}"; font-size: {point_size("body")}pt; }}')
-    else:
-        _STATE["theme"] = "light" if resolved == "light" else "dark"
-        app.setPalette(_palette(tokens()))
-        app.setStyleSheet(build_stylesheet(_STATE["theme"], percent))
+    _STATE["theme"] = resolve_theme(app, theme)
+    app.setPalette(_palette(tokens()))
+    app.setStyleSheet(build_stylesheet(_STATE["theme"], percent))
     _apply_scaled()
 
 

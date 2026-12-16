@@ -15,6 +15,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from media_manglers.core.session_review import PLAIN_ENGLISH_REPLY
+
 from .evidence import EvidenceCandidate, EvidencePackage
 
 
@@ -155,8 +157,9 @@ Then:
   the operator said a word like "ticket", "bug" or "fix this" without asking for anything.
   The operator decides about each one; never draft or file an issue from it on your own.
 
-**Present all of this to the operator and stop. Do not create, edit or comment
-on any GitHub issue until the operator approves the list.**
+**Present all of this to the operator, in the order "Answer In Plain English"
+gives, and stop. Do not create, edit or comment on any GitHub issue
+until the operator approves the list.**
 
 Before any public write, strip machine-local paths and unrelated personal
 content from the text. Do not upload evidence files unless the operator approves a
@@ -182,6 +185,10 @@ def _base_prompt(package: EvidencePackage, item: EvidenceCandidate, tool_name: s
     evidence = "\n".join(_evidence_lines(package, item))
     root = _package_root_text(package)
     return f"""# {tool_name}: review one ticket candidate
+
+{PLAIN_ENGLISH_REPLY}
+
+## Your Task
 
 You are reviewing one candidate from a Video Mangler evidence package built from
 a screen recording in which the operator narrated aloud while sim racing.
@@ -341,6 +348,10 @@ def build_session_prompt(package: EvidencePackage, tool_name: str) -> str:
         else "START_HERE_FOR_TICKET_AGENT.md"
     )
     return f"""# {tool_name}: find the operator's bug reports in this session
+
+{PLAIN_ENGLISH_REPLY}
+
+## Your Task
 
 The operator recorded a sim-racing session and narrated aloud. Somewhere in that
 narration they described defects in software they wrote. Your job is to find them

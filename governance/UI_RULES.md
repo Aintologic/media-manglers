@@ -38,6 +38,8 @@ The goal: a finished, commercial-feeling app. Simple like CapCut, polished like 
 
 Light theme: same structure, with ground `#F5F7FA`, card `#FFFFFF`, border `#D9DEE5`, text `#14181F`, muted `#5A6472`, accent `#127C8C` (darker so it passes contrast on white), selection `#E3F3F5`. Pills keep their meaning with darker text on lighter tints.
 
+System theme: follows Windows' light or dark mode with these same two palettes, Dark when Windows is dark and Light when it is light, and changes over when Windows does while the app is open. It never falls back to Qt's own plain palette; when Windows does not say, it is Dark.
+
 The existing status meaning (`theme.py` STATUS_COLORS and status_kind) stays: green = working or done, amber = needs a look, red = failed, grey = waiting. Only the hex values move to these tokens. Running uses accent teal.
 
 Contrast: body text at least 4.5:1 against its background, in both themes.

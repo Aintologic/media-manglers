@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from media_manglers.core import whisper_fit
+
 
 WORKFLOW_FULL_REVIEW = "1"
 WORKFLOW_TRANSCRIPT_ONLY = "2"
@@ -316,7 +318,8 @@ SETTING_METADATA: tuple[SettingMetadata, ...] = (
         ALL_WORKFLOWS,
         "Dark",
         "choice",
-        "Use the neutral dark theme, a light theme, or the operating-system palette.",
+        "Dark or Light, or System to follow Windows: when Windows is set to dark mode the app uses Dark, and in "
+        "light mode it uses Light, also when Windows changes while the app is open.",
         allowed_values=("Dark", "Light", "System"),
     ),
     # 125: GUI-only, so no script flag. The tooltip names only what the
@@ -352,7 +355,8 @@ SETTING_METADATA: tuple[SettingMetadata, ...] = (
         "choice",
         "Local Whisper model for transcription. At first launch Media Manglers picks the largest that fits this PC's "
         "memory (without a graphics card, at most small): base.en understands English only and needs the least memory; "
-        "small and medium understand every language. Medium needs about 8.9 GB of free memory and takes about twice as "
+        "small and medium understand every language. Medium needs about "
+        f"{whisper_fit.gb_text(whisper_fit.need_mb('medium') or 0)} of free memory and takes about twice as "
         "long as small on a CPU; Start says so when a model does not fit.",
         allowed_values=("base.en", "small", "medium", "large"),
     ),

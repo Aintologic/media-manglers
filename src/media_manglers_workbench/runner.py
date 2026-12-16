@@ -10,6 +10,8 @@ import threading
 import time
 from typing import Callable, Iterable
 
+from media_manglers.core import web_tools
+
 from .child_jobs import keep_with_workbench
 from .command_builder import CommandSpec
 
@@ -19,6 +21,7 @@ LogCallback = Callable[[str, str], None]
 
 def _failure_summary(stdout_lines: list[str], stderr_lines: list[str]) -> str:
     lines = [line.strip() for line in [*stderr_lines, *stdout_lines] if line.strip()]
+    summary = ""
     for pattern in (
         r"(?i)^ERROR:\s*(.+)$",
         r"(?i)^FAIL(?:URE)?\s*:?[ \t]+(.+)$",
@@ -29,8 +32,16 @@ def _failure_summary(stdout_lines: list[str], stderr_lines: list[str]) -> str:
         for line in reversed(lines):
             match = re.match(pattern, line)
             if match:
-                return match.group(1).strip()
-    return lines[-1] if lines else "The processing command exited without an error message."
+                summary = match.group(1).strip()
+                break
+        if summary:
+            break
+    if not summary:
+        summary = lines[-1] if lines else "The processing command exited without an error message."
+    # YouTube refusing the download from this network is said in plain words, not in yt-dlp's, which point to
+    # sign-in options the app does not have. Only when it is the failure chosen above: in a run of several web
+    # addresses the others carry on, and a later failure of another kind keeps its own words.
+    return web_tools.download_blocked_text(summary) or summary
 
 
 def hidden_subprocess_creation_flags() -> int:
