@@ -8,7 +8,7 @@
 transcripts, screenshots, clips, packages and edited videos that you *and* your
 AI agent can work with.
 
-[![Version v0.11.0 beta](https://img.shields.io/badge/version-v0.11.0%20beta-1f8fbf)](https://github.com/Aintologic/media-manglers/releases/tag/v0.11.0)
+[![Version v0.12.0 beta](https://img.shields.io/badge/version-v0.12.0%20beta-1f8fbf)](https://github.com/Aintologic/media-manglers/releases/tag/v0.12.0)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4)](#download-and-documentation)
 
@@ -53,27 +53,23 @@ included: searchable transcripts and catalogs of whole archive folders.
 
 ## Download and documentation
 
-- **Download:** get `VideoManglerWorkbench-v0.11.0-windows-x64.zip` from
-  [Releases](https://github.com/Aintologic/media-manglers/releases), extract the
-  whole zip to a short folder, and run `VideoManglerWorkbench.exe`. It is a beta
-  for Windows 10 and 11. The app also needs FFmpeg, Python with Whisper and, for
-  web videos, yt-dlp: **Settings > Dependencies** shows what is missing and where
-  to get each one. From the next release on there are two editions that bring
-  their own tools; see [Installing Media Manglers on Windows](#installing-media-manglers-on-windows).
+- **Download:** get the installer `MediaManglers-Setup-v0.12.0-windows-x64.exe`
+  or the portable `MediaManglers-v0.12.0-portable-windows-x64.zip` from
+  [Releases](https://github.com/Aintologic/media-manglers/releases). Both bring
+  their own tools, so there is nothing else to install first; see
+  [Installing Media Manglers on Windows](#installing-media-manglers-on-windows).
+  It is a beta for Windows 10 and 11.
 - **Every feature in one guide:** the [feature guide](docs/workbench/FEATURE_GUIDE.md)
   says what each feature is for, how to start it, what you get, and its limits.
 - **Documentation:** every guide, from [getting started](docs/workbench/GETTING_STARTED.md)
   to [troubleshooting](docs/workbench/TROUBLESHOOTING.md), is listed on the
   [documentation home](docs/README.md). The same guides open from **Help** inside the app.
-- **What's new:** [v0.11.0 release notes](docs/release-notes/RELEASE_NOTES_v0.11.0.txt).
+- **What's new:** [v0.12.0 release notes](docs/release-notes/RELEASE_NOTES_v0.12.0.txt).
 - **Quality testing:** [benchmark program](docs/benchmarks/BENCHMARK_PROGRAM.md).
 - **Build it yourself:** [build and test from a fresh clone](tools/gui/README.md) on
   Windows 10 or 11.
 
 ## Installing Media Manglers on Windows
-
-This describes the editions from the next release (v0.12.0) on. The current
-release, v0.11.0, is the ZIP above.
 
 There are two editions. Both include everything Media Manglers needs, so you do
 not have to install Python, FFmpeg or anything else yourself.

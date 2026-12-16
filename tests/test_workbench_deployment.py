@@ -98,7 +98,7 @@ class WorkbenchDeploymentTests(unittest.TestCase):
         version = (GUI_TOOLS / "VideoManglerWorkbench.version.txt").read_text(encoding="utf-8")
         self.assertIn("PerMonitorV2", manifest)
         self.assertIn("longPathAware", manifest)
-        self.assertIn("0.11.0.0", version)
+        self.assertIn("0.12.0.0", version)
         self.assertIn("VideoManglerWorkbench.exe", version)
 
     def test_a_hung_smoke_launch_is_recorded_stopped_and_fails_the_build(self) -> None:

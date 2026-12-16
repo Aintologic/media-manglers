@@ -56,7 +56,7 @@ Audio Mangler command-line guide:
   AUDIO_MANGLER.txt
 
 Current release notes:
-  ../release-notes/RELEASE_NOTES_v0.11.0.txt
+  ../release-notes/RELEASE_NOTES_v0.12.0.txt
 
 The per-app guides contain the complete parameters, examples, output details,
 and validation commands. Processing/privacy and OpenAI setup are maintained in

@@ -262,8 +262,8 @@ class PublicTextTests(unittest.TestCase):
                      "Windows may block this release; compatibility with Smart App Control has not been verified yet."):
             self.assertIn(text, readme)
 
-    def test_the_release_notes_draft_has_the_plans_sentences(self) -> None:
-        notes = " ".join((REPO_ROOT / "docs" / "release-notes" / "RELEASE_NOTES_v0.12.0_DRAFT.txt")
+    def test_the_release_notes_have_the_plans_sentences(self) -> None:
+        notes = " ".join((REPO_ROOT / "docs" / "release-notes" / "RELEASE_NOTES_v0.12.0.txt")
                          .read_text(encoding="utf-8").split())
         for text in ("The portable ZIP now includes the same tools as the installer.",
                      "\"Windows protected your PC\": choose More info, then Run anyway.",

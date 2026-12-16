@@ -197,7 +197,7 @@ if ($LowPriority) {
     }
 }
 $script:AppName = "Video Mangler"
-$script:FallbackAppVersion = "0.11.0"
+$script:FallbackAppVersion = "0.12.0"
 $script:LocalAccuracyWhisperModel = "large"
 $script:HybridAccuracyWhisperModel = "medium"
 $script:HybridAccuracyGlossaryRelativePath = "glossaries\de-en-sim-racing.json"
