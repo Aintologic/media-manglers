@@ -451,9 +451,11 @@ def sweep_leftovers(leftovers: Path | str, *, wait: float = SHORT_WAIT_SECONDS,
 
 def replace_file(target: Path | str, replacement: Path | str, backup_name: str, *,
                  wait: float = INBOX_WAIT_SECONDS, pause: Callable[[float], None] | None = None) -> Path:
-    """Put ``replacement`` in ``target``'s place in one Windows step (``ReplaceFileW``), keeping the old target
-    beside it as ``backup_name``. Both files are where they were when it fails; the backup is never written
-    over. Returns the backup's path."""
+    """Put ``replacement`` in ``target``'s place, keeping the old target beside it as ``backup_name``: in one
+    Windows step (``ReplaceFileW``), or on macOS and Linux by giving the old file the backup's name as a second
+    name and then renaming the new file over the target in one step. Both files are where they were when it
+    fails; the target's name is never missing and the backup is never written over. Returns the backup's
+    path."""
 
     target, replacement = Path(target), Path(replacement)
     backup = target.with_name(backup_name)
@@ -466,15 +468,64 @@ def replace_file(target: Path | str, replacement: Path | str, backup_name: str, 
     if os.name == "nt":
         step = lambda: _replace_file_windows(target, replacement, backup)  # noqa: E731
     else:
-        def step() -> None:
-            os.rename(target, backup)
-            try:
-                os.rename(replacement, target)
-            except OSError:
-                os.rename(backup, target)
-                raise
+        step = lambda: _replace_file_posix(target, replacement, backup)  # noqa: E731
     _with_wait(step, [target, replacement], "replaced", wait, pause, source=target)
     return backup
+
+
+# A drive that cannot give a file a second name: FAT and exFAT drives and some network shares say so with one
+# of these (Linux EPERM, macOS ENOTSUP). The old file is then copied to the backup name instead.
+_NO_HARD_LINKS = frozenset(code for code in (errno.EPERM, errno.ENOTSUP, getattr(errno, "EOPNOTSUPP", None),
+                                              errno.EMLINK, errno.ENOSYS) if code is not None)
+
+
+def _replace_file_posix(target: Path, replacement: Path, backup: Path) -> None:
+    """Cross-platform plan, F1. Two renames (old file to backup, new file to target) leave the target's name
+    empty for a moment, and a crash between them leaves only the backup. Here the old file first gets the
+    backup's name as well (a hard link, or a copy on a drive without them), and then ``os.replace`` puts the
+    new file over the target in one atomic step. At every moment the target's name holds the old file or the
+    new one."""
+
+    try:
+        os.link(target, backup)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno not in _NO_HARD_LINKS:
+            raise
+        _copy_to_new_file(target, backup)
+    try:
+        os.replace(replacement, target)
+    except OSError:
+        try:
+            os.unlink(backup)
+        except OSError:
+            pass
+        raise
+    folder = os.open(target.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def _copy_to_new_file(source: Path, destination: Path) -> None:
+    """Copy ``source`` to ``destination``, which must not exist yet (it is never written over)."""
+
+    try:
+        with open(source, "rb") as reader, open(destination, "xb") as writer:
+            shutil.copyfileobj(reader, writer, 1024 * 1024)
+            writer.flush()
+            os.fsync(writer.fileno())
+        shutil.copystat(source, destination)
+    except FileExistsError:
+        raise
+    except BaseException:
+        try:
+            os.unlink(destination)
+        except OSError:
+            pass
+        raise
 
 
 def _replace_file_windows(target: Path, replacement: Path, backup: Path) -> None:
