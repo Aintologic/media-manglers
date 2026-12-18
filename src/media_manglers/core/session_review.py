@@ -12,6 +12,7 @@ import re
 from typing import Any, Iterable
 import zipfile
 
+from . import local_paths
 from .zip_writer import list_files, local_io_path, write_zip
 
 
@@ -1232,7 +1233,8 @@ def _portable_match_counts(text: str, root: Path) -> dict[str, int]:
     }
     root_text = str(root.resolve()).replace("/", "\\").lower().rstrip("\\")
     counts = {
-        "local_path": len(re.findall(r"(?i)(?:[a-z]:\\|\\\\[^\\\s]+\\)", normalized)),
+        "local_path": len(re.findall(r"(?i)(?:[a-z]:\\|\\\\[^\\\s]+\\)", normalized))
+        + local_paths.count_posix_paths(text, (root.resolve(),)),
         "local_user": 0,
         "temporary_storage": 0,
         "command_invocation": len(
@@ -1272,6 +1274,11 @@ def _sanitize_portable_string(value: str, root: Path, removed: dict[str, int]) -
         else:
             value = PureWindowsPath(normalized).name or _PORTABLE_REDACTED
         removed["local_path"] += 1
+    elif local_paths.is_private_posix_path(value, (root.resolve(),)) or local_paths.is_absolute_posix_path(value):
+        # D4: a whole macOS or Linux path becomes its path inside the package, else its own file name, as a
+        # Windows one does; a bare person or drive folder (/Users/<name>, /Volumes/<drive>) becomes nothing.
+        value = local_paths.portable_posix_name(value, root.resolve()) or _PORTABLE_REDACTED
+        removed["local_path"] += 1
     else:
         value, path_count = re.subn(
             r"`(?:[a-zA-Z]:\\|\\\\)[^`\r\n]+`",
@@ -1283,7 +1290,10 @@ def _sanitize_portable_string(value: str, root: Path, removed: dict[str, int]) -
             _PORTABLE_REDACTED,
             value,
         )
-        removed["local_path"] += path_count + token_path_count
+        # D4: macOS and Linux paths in running text: /Users, /home, /Volumes, /media, /mnt, the temporary
+        # folders, and this computer's own home, temporary and package folders.
+        value, posix_path_count = local_paths.strip_posix_paths(value, _PORTABLE_REDACTED, (root.resolve(),))
+        removed["local_path"] += path_count + token_path_count + posix_path_count
     username = _safe_text(os.environ.get("USERNAME") or Path.home().name)
     if username:
         value, user_count = re.subn(re.escape(username), "[local user removed]", value, flags=re.IGNORECASE)
@@ -1398,7 +1408,7 @@ def _portable_binary_match_counts(text: str, root: Path) -> dict[str, int]:
     )
     unc_paths = [value for value in unc_candidates if len(value) >= 12]
     counts = {
-        "local_path": len(drive_paths) + len(unc_paths),
+        "local_path": len(drive_paths) + len(unc_paths) + local_paths.count_posix_paths_in_binary_text(text),
         "local_user": 0,
         "temporary_storage": 0,
         "command_invocation": len(

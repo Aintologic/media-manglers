@@ -67,7 +67,7 @@ from media_manglers.core import (
     review_inbox,
     review_orchestration,
 )
-from media_manglers.core import app_cache, app_locks, inbox_move, inbox_records, recording_records, safe_write, speech_facts
+from media_manglers.core import app_cache, app_locks, inbox_move, inbox_records, local_paths, recording_records, safe_write, speech_facts
 from media_manglers.core import speech_setup, web_tools, whisper_fit, whisper_models
 from .track_roles import SETTING_KEY as TRACK_ROLES_SETTING_KEY
 from media_manglers.core.recording_records import Records, import_legacy_settings
@@ -534,6 +534,9 @@ def _operator_error_text(value: str, *, redact_paths: bool = True) -> str:
         return "Processing stopped without a specific error message."
     if redact_paths:
         text = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\)[^\r\n]+", "<local path>", text)
+        # D4: macOS and Linux paths too (/Users, /home, /Volumes, /media, /mnt, the temporary folders, this
+        # computer's own home), with the rest of the line, as for a Windows path.
+        text, _count = local_paths.strip_posix_paths(text, "<local path>", to_line_end=True)
     text = re.sub(r"\s+", " ", text).strip()
     if text == "<local path>":
         return "Processing failed."
