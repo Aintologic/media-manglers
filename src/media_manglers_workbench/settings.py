@@ -8,10 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from typing import Any, Callable
 
-from media_manglers.core import safe_write
+from media_manglers.core import safe_write, user_folders
 from media_manglers.core.user_folders import videos_folder
 
 from .metadata import DEFAULT_WORKFLOW, SETTING_METADATA, normalize_workflow
@@ -195,6 +196,11 @@ def roaming_appdata_root() -> Path:
     override = _env_path(APPDATA_OVERRIDE_ENV)
     if override:
         return override
+    if sys.platform != "win32":
+        # Cross-platform plan, D1: one rule for the app's folders. On macOS and Linux the settings go where the
+        # library and add-ons already go (~/Library/Application Support; $XDG_CONFIG_HOME or ~/.config), never
+        # into a Windows-style ~/AppData folder.
+        return user_folders.settings_root()
     value = os.environ.get("APPDATA")
     if value:
         return Path(value)
@@ -205,6 +211,10 @@ def local_appdata_root() -> Path:
     override = _env_path(LOCALAPPDATA_OVERRIDE_ENV)
     if override:
         return override
+    if sys.platform != "win32":
+        # D1: logs and the temporary folder stay on this computer, beside the library (~/Library/Application
+        # Support; $XDG_STATE_HOME or ~/.local/state).
+        return user_folders.local_data_root()
     value = os.environ.get("LOCALAPPDATA")
     if value:
         return Path(value)
