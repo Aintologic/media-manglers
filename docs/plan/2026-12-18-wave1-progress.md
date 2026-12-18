@@ -8,8 +8,8 @@ backend on every system.
 
 | Item | What changed | Proof |
 |---|---|---|
-| B1 | One Workbench at a time on macOS and Linux: `flock` lock files in a private folder (`app_locks.py::lock_folder`). Windows unchanged. | `tests/test_app_locks_posix.py` (11); three `tests/test_new_file_steps.py` lock tests that failed on Linux now pass. |
-| D4 | The portable hand-off and the error text strip macOS and Linux paths (`/Users`, `/home`, `/Volumes`, `/media`, `/run/media`, `/mnt`, the temporary folders, this computer's own home), as they already stripped Windows ones (`core/local_paths.py`). | `tests/test_portable_privacy_posix.py` (13); 8 of them fail on the old code. |
+| B1 | One Workbench at a time on macOS and Linux: `flock` lock files in a private folder (`app_locks.py::lock_folder`). Windows unchanged. | `tests/test_app_locks_posix.py` (12); three `tests/test_new_file_steps.py` lock tests that failed on Linux now pass. The full test run found that the lock folder could differ between the Workbench and a helper; it now comes from `TMPDIR`, which every process of the user shares. |
+| D4 | The portable hand-off and the error text strip macOS and Linux paths (`/Users`, `/home`, `/Volumes`, `/media`, `/run/media`, `/mnt`, the temporary folders, this computer's own home), as they already stripped Windows ones (`core/local_paths.py`). | `tests/test_portable_privacy_posix.py` (13); 8 of them fail on the old code. Four existing tests whose portable ZIP the privacy check refused to build on Linux now pass. |
 | D1 | Settings and local data follow `user_folders` on macOS and Linux. | `tests/test_app_folders_posix.py` |
 | D2 | The app's own FFmpeg and Python are found under their macOS and Linux names. | `tests/test_app_folders_posix.py` |
 | F1 | Replacing the Inbox ledger with a backup is one safe step on macOS and Linux (hard link, then `os.replace`; a copy on drives without hard links). | `tests/test_replace_file_posix.py` (7); 4 fail on the old code. |
@@ -18,6 +18,18 @@ backend on every system.
 The PowerShell reference: `tools/validation/workflow3_reference.py freeze --engine powershell` ran the real
 `Invoke-CodexEvidencePackageBatch` under PowerShell 7.4 on Ubuntu 24.04 with a stand-in Whisper, and saved a
 normalised summary in `tests/fixtures/workflow3/`. `compare --engine python` checks the Python version against it.
+
+## Test suite on Ubuntu 24.04, before and after
+
+Both runs used a clean checkout with no `AREA51` folder, `pytest -n 4 --dist loadscope`.
+
+| | Failed | Passed | Skipped |
+|---|---|---|---|
+| Before (`f979dc4`) | 296 | 2891 | 139 |
+| After (this wave) | 288 | 2949 | 139 |
+
+Test by test: 7 tests that failed now pass (3 lock tests, 4 portable ZIP tests), no test that passed now fails, and
+all 52 new tests pass. The failures left need Windows or PowerShell and failed before this wave as well.
 
 ## Left on the ticket path
 
