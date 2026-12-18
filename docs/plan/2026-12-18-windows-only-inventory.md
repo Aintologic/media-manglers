@@ -36,8 +36,9 @@ side is in much better shape: most of its Windows calls already have a macOS and
 
 1. **A1, the PowerShell backend (L).** Largest item, and both ticket features depend on it.
 2. **D4, privacy clean-up recognises only Windows paths (M).** The portable hand-off removes `C:\...` and
-   `\\server\...` paths and the Windows user name, but not `/Users/...`, `/Volumes/...` or `/home/...`. On a Mac
-   or Ubuntu a shared package could carry private folder and file names, silently.
+   `\\server\...` paths and the Windows user name, but not `/Users/...`, `/Volumes/...` or `/home/...`. Measured
+   on Ubuntu, its final check then refuses the hand-off (safe, but the feature fails); any POSIX path the check
+   does not recognise could pass through it and carry private folder and file names.
 3. **E1, E3, H1 to H3, the app's own tools and packaging on macOS and Linux (L together).** The bundled FFmpeg,
    the private Python, the speech libraries and the build are Windows-only, and a Mac app started from Finder does
    not see Homebrew's folder. Without these nothing runs for an ordinary Mac user, and a Mac app for other people
@@ -91,7 +92,7 @@ say), `play_targets.py:20-25` and `:226-250` (VLC install folder).
 | D1 | `src/media_manglers_workbench/settings.py:187-240` versus `src/media_manglers/core/user_folders.py:105-125` | Two rules for the app's folders. `settings.py` uses `USERPROFILE`/`APPDATA`/`LOCALAPPDATA` and falls back to `~/AppData/Roaming` and `~/AppData/Local`; `user_folders` knows macOS (`~/Library/Application Support`) and Linux (XDG). On a Mac the settings, logs and temp folder land in `~/AppData/...` while the library and add-ons land in `~/Library/...`. | One rule: `settings.py` asks `user_folders`. Windows paths unchanged. | Degrades (split, wrong place) | S | Med | Yes |
 | D2 | `tool_sources.py:74`, `:84`, `:117` (`ffmpeg\bin\ffmpeg.exe`, `python\python.exe`); `core/private_runtime.py:37-80`; `providers/whisper_local.py:602`, `:739` | The app's own FFmpeg and Python are found by Windows file names written with backslashes, and "is this our private Python" checks for `python.exe`/`pythonw.exe`. On POSIX the joined path is one file name with backslashes in it, so the bundled tools are never found and the speech add-ons are never loaded. | One helper for executable names per system and `Path` parts, not backslash strings. | Breaks (bundled tools) | S | High | Yes |
 | D3 | `core/review_relocation.py:20`, `:37`, `:146-175`, `:316-323`, `:372-373` | Inbox relocation tool: paths handled with `ntpath`, absolute paths must match `^[A-Za-z]:`, and destinations "must be on the approved C volume". | `pathlib` and the per-machine root mapping of D5; "system volume" instead of `C:`. | Breaks | M | Med | Yes |
-| D4 | `core/session_review.py:1225-1300` and `:1385-1405` (compare `app.py:6470`, which already checks `/users/` and `/home/`) | Privacy clean-up for the portable hand-off: removes and counts drive-letter and UNC paths, `\users\<name>`, `%TEMP%`/`%APPDATA%` folders and `USERNAME`. POSIX paths such as `/Users/<name>/...`, `/Volumes/<drive>/...`, `/home/<name>/...` and `/media/...` are neither removed nor counted. | One OS-neutral detector used by every export: absolute POSIX paths, the home folder, mount roots, the user name from `getpass`; tests with macOS and Linux samples. | Degrades silently (leak risk) | M | High | Yes |
+| D4 | `core/session_review.py:1225-1300` and `:1385-1405` (compare `app.py:6470`, which already checks `/users/` and `/home/`) | Privacy clean-up for the portable hand-off: removes and counts drive-letter and UNC paths, `\users\<name>`, `%TEMP%`/`%APPDATA%` folders and `USERNAME`. POSIX paths such as `/Users/<name>/...`, `/Volumes/<drive>/...`, `/home/<name>/...` and `/media/...` are neither removed nor counted. | One OS-neutral detector used by every export: absolute POSIX paths, the home folder, mount roots, the user name from `getpass`; tests with macOS and Linux samples. | Breaks or leaks: measured on Ubuntu, the check refuses the hand-off (it fails closed on the Linux output folder it cannot clean); a POSIX path it does not recognise is neither removed nor counted | M | High | Yes |
 | D5 | Recording keys by absolute path: `core/review_inbox.py:63`, `core/review_ledger.py:66`, `core/review_orchestration.py:663-848`, the library's recordings, the never-use list, AI Video Editor bindings | A recording is known by its absolute path. A recording at `D:\...` on the PC is `/Volumes/...` on the Mac, so the Mac sees every recording as new and every record as missing. The full-hash identity (`recording_identity`) exists but paths are the everyday key. | Library-level source root, path relative to it, per-machine root mapping and a "Locate folder" action; the full hash confirms before records are reused. | Degrades (no carry-over between machines) | L | High | Yes |
 | D6 | `core/review_orchestration.py:233`, `:460-467`; `core/review_preparation.py:911-1137`; `core/inbox_move.py:389` | Path comparison mixes `os.path.normcase` (lower-cases only on Windows) with `str.casefold()` (always). Linux is case-sensitive, macOS normally is not, so the same rules give different answers on each. | One `path_key()` rule, aware of whether each root's volume is case-sensitive, used everywhere. | Degrades | M | Med | Yes |
 
@@ -236,9 +237,27 @@ As a test in the suite, on any of the three: `python -m pytest tests/test_playba
 
 ## Existing test suite on Ubuntu
 
-The full existing suite (3,287 tests; all of them collect on Ubuntu) was started on Ubuntu 24.04 with the same
-Python 3.12 and PySide6 6.11.1 to measure how much of it is Windows-bound. Its result is added here when the run
-finishes.
+The full existing suite was run once on Ubuntu 24.04 (x86_64, Python 3.12.3, PySide6 6.11.1, no PowerShell
+installed), in four parallel processes with `tools/validation/run_tests_parallel.py`, to measure how much of it is
+Windows-bound. All 3,287 tests collect.
+
+**2,893 passed, 296 failed, 138 skipped, in 17.8 minutes.** Read from the failure messages, the failures group as:
+
+| Cause | Failing tests | Item |
+|---|---|---|
+| The test starts `powershell` or `powershell.exe` (the backend, or a test that parses `Video Mangler.ps1`), which is not there | 125 | A1, H7 |
+| The Wave 7 check tool uses Windows-only calls (`creationflags`, `kernel32`, `ntdll`) | 26 | H5 |
+| Inbox relocation accepts only drive-letter paths ("Ledger path must be ...") | about 26 | D3 |
+| A file held by another program is not refused on Linux, so the wait-and-name rule never starts | about 16 | F2 |
+| Tests that call Windows-only commands or calls directly (`tasklist`, `ctypes.windll`) | 7 | H7, F3 |
+| Tool lookup expects Windows folders and `.exe` names | about 7 | D2, E1 |
+| The portable hand-off is refused: its privacy check, built on Windows path rules, finds the Linux output folder it cannot clean | 4 directly, more behind the backend | D4 |
+| Other, single causes (path case, timing, Linux sound plug-ins, the AI Video Editor's run) | the rest | D6 and others |
+
+What passed matters too: the built-in player's tests (`test_review_player.py`), the library and Inbox records,
+Find my bug reports' page, the Inbox scan, `whisper_local` and voice detection all passed in full on Ubuntu, and so
+did the new playback test. The ticket path's Python and Qt code largely runs; what does not is the PowerShell
+backend behind it and the Windows-only rules listed above. Logs stay local (`AREA51/TEMP/test-runs/`).
 
 ## Suggested order (for the plan, not approved work)
 
