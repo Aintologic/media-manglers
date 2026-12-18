@@ -188,6 +188,46 @@ def run_powershell(work: Path, pwsh: str, ffmpeg: str, ffprobe: str) -> Path:
     return out / PACKAGE_FOLDER
 
 
+# --- The Python version ---------------------------------------------------------------------------------------------
+
+
+def run_python(work: Path, ffmpeg: str, ffprobe: str, skip: tuple[str, ...] = ()) -> Path:
+    """Run ``media_manglers.workflows.find_bug_reports`` on the same recordings with the same stand-ins.
+    ``skip`` names recordings (``b-session.mkv``) the run is told, before it starts, that you skipped."""
+
+    sys.path.insert(0, str(SRC))
+    from unittest import mock  # noqa: PLC0415
+
+    from media_manglers.core import voice_track  # noqa: PLC0415
+    from media_manglers.workflows import find_bug_reports  # noqa: PLC0415
+
+    recordings = make_recordings(work / "recordings", ffmpeg)
+    listing = write_listing(work, recordings)
+    control = work / "run-control.json"
+    skipped = [str(path) for path in recordings if path.name in skip]
+    control.write_text(json.dumps({"pause": False, "skip": skipped}), encoding="utf-8")
+
+    def probe_words(path: Path) -> list[dict[str, Any]]:
+        text = PROBE_WORDS if Path(path).stem.split("-")[-1] == "1" else ""
+        return [{"text": text, "no_speech_prob": 0.05, "avg_logprob": -0.3}] if text else []
+
+    def whisper(request: dict[str, Any]) -> None:
+        letter = request["json_name"][0]
+        folder = Path(request["output_dir"])
+        transcript = json.dumps({"language": "en", "segments": standin_segments(letter)})
+        (folder / request["json_name"]).write_bytes(transcript.encode())
+        (folder / request["srt_name"]).write_bytes(standin_srt(letter).encode())
+        (folder / request["text_name"]).write_bytes(standin_text(letter).encode())
+
+    job = {"input_path": str(listing), "output_folder": str(work / "out"), "ffmpeg_exe": ffmpeg,
+           "ffprobe_exe": ffprobe, "model_name": "base.en", "language_code": "en", "can_use_whisper_gpu": False,
+           "audio_stream_index": 2, "panel_crop_mode": "Off", "run_control_path": str(control)}
+    with mock.patch.object(voice_track, "whisper_transcriber", return_value=probe_words):
+        result = find_bug_reports.run(job, transcriber=whisper)
+    (work / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return Path(result["OutputRoot"])
+
+
 # --- The summary ------------------------------------------------------------------------------------------------
 
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?")
@@ -317,10 +357,7 @@ def _run_engine(engine: str, work: Path, args: argparse.Namespace) -> Path:
     if engine == "powershell":
         pwsh = args.pwsh or shutil.which("pwsh") or shutil.which("powershell") or "powershell"
         return run_powershell(work, pwsh, ffmpeg, ffprobe)
-    sys.path.insert(0, str(SRC))
-    from media_manglers.workflows import find_bug_reports  # noqa: PLC0415
-
-    return find_bug_reports.run_reference(work, ffmpeg=ffmpeg, ffprobe=ffprobe)
+    return run_python(work, ffmpeg, ffprobe)
 
 
 def main(argv: list[str] | None = None) -> int:

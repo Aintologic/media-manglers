@@ -171,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
         "evidence-package-build",
         "evidence-package-detect",
         "evidence-package-write",
+        "find-bug-reports",
         "transcript-only-index",
         "archive-catalog-build",
         "archive-catalog-search",
@@ -286,6 +287,12 @@ def _file_step(args: argparse.Namespace) -> int:
     return code
 
 
+def _find_bug_reports(payload: dict[str, Any]) -> dict[str, Any]:
+    from .workflows import find_bug_reports  # noqa: PLC0415 - it calls back into this table
+
+    return find_bug_reports.run_from_request(payload)
+
+
 def _build_handlers() -> dict[str, Handler]:
     return {
         "whisper-probe": lambda payload: whisper_local.probe_environment(),
@@ -308,6 +315,8 @@ def _build_handlers() -> dict[str, Handler]:
         "evidence-package-build": evidence_package.build_package_from_request,
         "evidence-package-detect": evidence_package.detect_from_request,
         "evidence-package-write": evidence_package.write_outputs_from_request,
+        # Cross-platform plan, A1: the whole of Find my bug reports, moved out of Video Mangler.ps1.
+        "find-bug-reports": _find_bug_reports,
         "transcript-only-index": transcript_only.write_outputs_from_request,
         "archive-catalog-build": archive_catalog.build_catalog_from_request,
         "archive-catalog-search": archive_catalog.search_catalog_from_request,
@@ -398,6 +407,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.result_file,
             CommandResult(ok=True, data=data, error="").to_dict(),
         )
+        if args.command == "find-bug-reports" and int(data.get("ProblemCount") or 0) > 0:
+            # As Video Mangler.ps1 ends a run in which a recording gave no usable transcript.
+            return 2
         return 0
     except Exception as exc:
         write_json_file(
