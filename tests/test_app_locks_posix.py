@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -121,6 +122,14 @@ class PosixLockTests(unittest.TestCase):
         self.assertEqual(answer, "TAKEN", "a Workbench pointed at other data folders is not blocked")
 
     def test_any_number_of_programs_hold_the_running_lock(self) -> None:
+        # Every helper the other tests run holds this lock too, so this test gets a lock folder of its own: the
+        # programs it starts inherit the same private folders.
+        private = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, private, True)
+        (private / "runtime").mkdir(mode=0o700)
+        own_folders = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(private / "runtime"), "TMPDIR": str(private)})
+        own_folders.start()
+        self.addCleanup(own_folders.stop)
         running = app_locks.RUNNING_LOCK
         before = app_locks.is_held(running)
         first, answer = self._start(running=True)
@@ -145,9 +154,8 @@ class PosixLockTests(unittest.TestCase):
             elsewhere.mkdir()
             link = Path(temp) / f"media-manglers-locks-{os.getuid()}"
             link.symlink_to(elsewhere)
-            with mock.patch.object(tempfile, "gettempdir", return_value=temp), \
-                    mock.patch.object(sys, "platform", "darwin"):
-                self.assertIsNone(app_locks.lock_folder({}))
+            with mock.patch.dict(os.environ, {"TMPDIR": temp}), mock.patch.object(sys, "platform", "darwin"):
+                self.assertIsNone(app_locks.lock_folder({"TMPDIR": temp}))
                 self.assertEqual(app_locks._create("MediaManglers.Workbench.link-test"), (None, False))
             self.assertEqual(list(elsewhere.iterdir()), [], "nothing was written through the link")
 
@@ -162,10 +170,17 @@ class PosixLockTests(unittest.TestCase):
 
     def test_on_macos_the_users_own_temporary_folder_is_used(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            with mock.patch.object(tempfile, "gettempdir", return_value=temp), \
-                    mock.patch.object(sys, "platform", "darwin"):
-                folder = app_locks.lock_folder({"XDG_RUNTIME_DIR": "/nonexistent"})
+            with mock.patch.object(sys, "platform", "darwin"):
+                folder = app_locks.lock_folder({"XDG_RUNTIME_DIR": "/nonexistent", "TMPDIR": temp})
             self.assertEqual(folder, Path(temp) / f"media-manglers-locks-{os.getuid()}")
+
+    def test_a_process_that_redirects_its_own_temp_folder_still_finds_the_same_locks(self) -> None:
+        # The helpers send their own temporary files elsewhere (MEDIA_MANGLERS_SCRATCH_ROOT); their locks must
+        # stay where the Workbench looks for them.
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(sys, "platform", "darwin"):
+            before = app_locks.lock_folder({"TMPDIR": temp})
+            with mock.patch.object(tempfile, "tempdir", str(Path(temp) / "elsewhere")):
+                self.assertEqual(app_locks.lock_folder({"TMPDIR": temp}), before)
 
 
 if __name__ == "__main__":

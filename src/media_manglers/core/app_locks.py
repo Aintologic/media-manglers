@@ -36,7 +36,6 @@ from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
 import threading
 
 RUNNING_LOCK = "MediaManglers.Running"
@@ -94,8 +93,18 @@ def lock_folder(environ: dict[str, str] | None = None, *, create: bool = True) -
                 folder = Path(runtime) / _LOCK_FOLDER_NAME
                 if _own_folder(folder, create=create):
                     return folder
-    folder = Path(tempfile.gettempdir()) / f"{_LOCK_FOLDER_NAME}-locks-{uid}"
+    folder = _user_temp_folder(environ) / f"{_LOCK_FOLDER_NAME}-locks-{uid}"
     return folder if _own_folder(folder, create=create) else None
+
+
+def _user_temp_folder(environ: dict[str, str]) -> Path:
+    """The temporary folder as every program of this user sees it: ``TMPDIR`` (a folder of the user's own on
+    macOS) or ``/tmp``. Read from the environment, not ``tempfile.gettempdir()``: a process can redirect that for
+    itself (the helpers' scratch override does), and the Workbench and its helpers would then look for each
+    other's locks in different folders."""
+
+    value = str(environ.get("TMPDIR") or "").strip()
+    return Path(value) if value and os.path.isabs(value) and os.path.isdir(value) else Path("/tmp")
 
 
 def lock_file(name: str, environ: dict[str, str] | None = None, *, create: bool = True) -> Path | None:
