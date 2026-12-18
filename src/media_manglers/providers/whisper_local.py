@@ -596,10 +596,10 @@ def whisper_ffmpeg(ffmpeg_exe: str = "") -> str:
     if ffmpeg_exe and Path(ffmpeg_exe).is_file():
         return str(ffmpeg_exe)
     try:
-        from media_manglers.core.private_runtime import FFMPEG_FOLDER, is_private_python, runtime_folder  # noqa: PLC0415
+        from media_manglers.core.private_runtime import bundled_ffmpeg_path, is_private_python  # noqa: PLC0415
 
         if is_private_python():
-            bundled = runtime_folder() / FFMPEG_FOLDER / "bin" / "ffmpeg.exe"
+            bundled = bundled_ffmpeg_path("ffmpeg")
             if bundled.is_file():
                 return str(bundled)
     except Exception:  # noqa: BLE001 - only a lookup
@@ -736,7 +736,9 @@ def transcribe_from_request(payload: dict[str, Any]) -> dict[str, Any]:
     language_code = str(payload.get("language_code") or "")
     ffmpeg_dir = str(payload.get("ffmpeg_dir") or "")
     # H2 of the Wave I-A review: the FFmpeg the app resolved, for sound the app does not read itself.
-    ffmpeg_exe = str(payload.get("ffmpeg_exe") or (Path(ffmpeg_dir) / "ffmpeg.exe" if ffmpeg_dir else ""))
+    # D2: the file is named for this system (``ffmpeg.exe`` on Windows, ``ffmpeg`` elsewhere).
+    ffmpeg_exe = str(payload.get("ffmpeg_exe")
+                     or (Path(ffmpeg_dir) / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg") if ffmpeg_dir else ""))
     prefer_gpu = bool(payload.get("prefer_gpu", False))
     task_name = str(payload.get("task_name") or "transcribe")
     initial_prompt = str(payload.get("initial_prompt") or "")

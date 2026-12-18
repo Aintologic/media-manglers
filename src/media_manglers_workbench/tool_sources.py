@@ -19,9 +19,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import glob
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import sys
 from typing import Callable, Mapping
 
 
@@ -182,6 +183,17 @@ def bundled_tool(key: str, bundled_dir: str | os.PathLike[str] | None) -> str:
     source = TOOL_SOURCES.get(key)
     if not bundled_dir or source is None or not source.bundled:
         return ""
+    if sys.platform != "win32":
+        # D2: the table names the Windows file (``ffmpeg\\bin\\ffmpeg.exe``); on macOS and Linux the same file is
+        # ``ffmpeg/bin/ffmpeg`` and our Python ``python/bin/python3`` (private_runtime).
+        from media_manglers.core.private_runtime import PYTHON_FOLDER, private_python_path  # noqa: PLC0415
+
+        parts = list(PureWindowsPath(source.bundled).parts)
+        if parts and parts[0].casefold() == PYTHON_FOLDER:
+            return str(private_python_path(Path(bundled_dir).parent))
+        if parts and parts[-1].casefold().endswith(".exe"):
+            parts[-1] = parts[-1][:-4]
+        return str(Path(bundled_dir).joinpath(*parts))
     return str(Path(bundled_dir) / source.bundled)
 
 

@@ -36,6 +36,10 @@ SPEECH_LOCK_FILE = "speech-lock.json"
 # The packaged application folder always holds the backend script beside the Workbench.
 APP_MARKER = "Video Mangler.ps1"
 _PYTHON_NAMES = {"python.exe", "pythonw.exe"}
+# Cross-platform plan, D2: on macOS and Linux our private Python is a standalone build laid out as
+# ``runtime/python/bin/python3`` (the layout python.org's and the standalone builds use), and every program is
+# named without ``.exe``.
+_POSIX_PYTHON_NAME = re.compile(r"^python(?:3(?:\.\d+)?)?$")
 # A set's name stays short, so the longest speech-library path stays within Windows' path limit.
 _SET_ID = re.compile(r"^[0-9a-z]{1,16}$")
 
@@ -48,8 +52,23 @@ def _resolved(path: str | os.PathLike[str] | None) -> Path:
         return value.absolute()
 
 
+def executable_name(stem: str, platform: str | None = None) -> str:
+    """A program's file name on this system (D2): ``ffmpeg.exe`` on Windows, ``ffmpeg`` on macOS and Linux."""
+
+    return f"{stem}.exe" if (platform or sys.platform) == "win32" else stem
+
+
 def _is_python_folder(folder: Path) -> bool:
     return folder.name.casefold() == PYTHON_FOLDER and folder.parent.name.casefold() == RUNTIME_FOLDER
+
+
+def _python_folder_of(folder: Path, platform: str | None = None) -> Path | None:
+    """``runtime/python`` when ``folder`` is the folder our private Python runs from, else None. On Windows that is
+    the folder itself; on macOS and Linux it is the ``bin`` folder inside it."""
+
+    if (platform or sys.platform) != "win32" and folder.name == "bin" and _is_python_folder(folder.parent):
+        return folder.parent
+    return folder if _is_python_folder(folder) else None
 
 
 def app_folder(executable: str | os.PathLike[str] | None = None) -> Path:
@@ -57,7 +76,8 @@ def app_folder(executable: str | os.PathLike[str] | None = None) -> Path:
     Python, the folder above ``runtime\\python``. Anchored on the program itself, never on the current folder."""
 
     folder = _resolved(executable).parent
-    return folder.parent.parent if _is_python_folder(folder) else folder
+    python_folder = _python_folder_of(folder)
+    return python_folder.parent.parent if python_folder is not None else folder
 
 
 def runtime_folder(executable: str | os.PathLike[str] | None = None) -> Path:
@@ -66,10 +86,19 @@ def runtime_folder(executable: str | os.PathLike[str] | None = None) -> Path:
     return app_folder(executable) / RUNTIME_FOLDER
 
 
-def private_python_path(app: str | os.PathLike[str]) -> Path:
+def private_python_path(app: str | os.PathLike[str], platform: str | None = None) -> Path:
     """Where our private Python sits inside the packaged application folder ``app``."""
 
+    if (platform or sys.platform) != "win32":
+        return Path(app) / RUNTIME_FOLDER / PYTHON_FOLDER / "bin" / "python3"
     return Path(app) / RUNTIME_FOLDER / PYTHON_FOLDER / "python.exe"
+
+
+def bundled_ffmpeg_path(tool: str = "ffmpeg", executable: str | os.PathLike[str] | None = None,
+                        platform: str | None = None) -> Path:
+    """Where our own FFmpeg (or FFprobe) sits: ``runtime/ffmpeg/bin/<tool>`` with this system's file name."""
+
+    return runtime_folder(executable) / FFMPEG_FOLDER / "bin" / executable_name(tool, platform)
 
 
 def is_private_python(executable: str | os.PathLike[str] | None = None) -> bool:
@@ -77,9 +106,15 @@ def is_private_python(executable: str | os.PathLike[str] | None = None) -> bool:
     ``pythonw.exe`` in ``runtime\\python`` of a packaged application folder."""
 
     path = _resolved(executable)
-    if path.name.casefold() not in _PYTHON_NAMES or not _is_python_folder(path.parent):
+    if path.name.casefold() in _PYTHON_NAMES and _is_python_folder(path.parent):
+        python_folder = path.parent  # the Windows layout, recognised on every system as before
+    elif sys.platform != "win32" and _POSIX_PYTHON_NAME.match(path.name) is not None:
+        python_folder = _python_folder_of(path.parent)  # D2: runtime/python/bin/python3 on macOS and Linux
+    else:
+        python_folder = None
+    if python_folder is None:
         return False
-    return (path.parent.parent.parent / APP_MARKER).is_file()
+    return (python_folder.parent.parent / APP_MARKER).is_file()
 
 
 def speech_set_id(app: str | os.PathLike[str]) -> str:
