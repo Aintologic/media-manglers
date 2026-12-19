@@ -32,10 +32,10 @@ Both runs used a clean checkout with no `AREA51` folder, `pytest -n 4 --dist loa
 | | Failed | Passed | Skipped |
 |---|---|---|---|
 | Before (`f979dc4`) | 296 | 2891 | 139 |
-| After (this wave) | 288 | 2949 | 139 |
+| After (this wave, up to F5, A3, G3) | 288 | 2985 | 139 |
 
 Test by test: 7 tests that failed now pass (3 lock tests, 4 portable ZIP tests), no test that passed now fails, and
-all 52 new tests pass. The failures left need Windows or PowerShell and failed before this wave as well.
+all 88 new tests pass. The failures left need Windows or PowerShell and failed before this wave as well.
 
 ## Left on the ticket path
 
