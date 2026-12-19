@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Callable, Iterable
 
-from media_manglers.core import speech_setup, web_tools
+from media_manglers.core import process_tree, speech_setup, web_tools
 from media_manglers.core.user_folders import addons_root
 
 from .play_targets import find_vlc
@@ -63,20 +63,7 @@ def _end_process_tree(process: subprocess.Popen[str]) -> None:
     # running holds the probe's output open, so the whole tree is ended, not just the probe.
     if process.poll() is not None:
         return
-    if os.name == "nt":
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=10,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-    if process.poll() is None:
-        process.kill()
+    process_tree.stop_tree(process)
 
 
 NO_BYTECODE = "PYTHONDONTWRITEBYTECODE"

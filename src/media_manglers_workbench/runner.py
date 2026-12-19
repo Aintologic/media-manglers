@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Callable, Iterable
 
-from media_manglers.core import web_tools
+from media_manglers.core import process_tree, web_tools
 
 from .child_jobs import keep_with_workbench
 from .command_builder import CommandSpec
@@ -153,12 +153,13 @@ class SubprocessRunner:
                     check=False,
                     creationflags=hidden_subprocess_creation_flags(),
                 )
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
             else:
-                process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
+                # Cross-platform plan, B3: the backend and every FFmpeg or Whisper it started, not only the first.
+                process_tree.stop_tree(process, grace=5)
 
     def run(
         self,

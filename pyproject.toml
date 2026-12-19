@@ -9,7 +9,9 @@ description = "Cross-platform Python core helpers for Media Manglers."
 requires-python = ">=3.10"
 # The one shared downloader has Windows (the operating system) check every download's certificate through truststore;
 # Media Manglers' own Python carries it, and a run from the source needs it too.
-dependencies = ["truststore>=0.10"]
+# psutil: stop, pause and memory on macOS and Linux (cross-platform plan B3, B4, B7). The Windows package uses
+# Windows' own tools and does not ship it.
+dependencies = ["truststore>=0.10", "psutil>=7.2; sys_platform != 'win32'"]
 
 [project.optional-dependencies]
 gui = ["PySide6>=6,<7"]

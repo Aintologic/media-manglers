@@ -20,12 +20,13 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import subprocess
 import threading
 import time
 from typing import Any, Callable
+
+from . import process_tree
 
 # 145: a read is stopped only when it stops moving for this long.
 STALL_SECONDS = 180.0
@@ -61,17 +62,7 @@ def stop_tree(process: subprocess.Popen[Any]) -> None:
     FFmpeg would otherwise leave it reading the recording. The backend's Stop-MMProcessTree does the same for
     the processes it starts."""
 
-    if os.name == "nt":
-        try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=30,
-                           check=False, creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0)))
-        except (OSError, subprocess.SubprocessError):
-            pass
-    try:
-        process.kill()
-    except OSError:
-        pass
-    process.wait()
+    process_tree.stop_tree(process)
 
 
 def run(

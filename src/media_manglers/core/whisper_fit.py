@@ -30,6 +30,8 @@ import re
 import sys
 from dataclasses import dataclass
 
+from . import process_tree
+
 # The review models the Workbench offers, smallest first. base.en understands English only; the others understand
 # every language Whisper knows.
 REVIEW_MODELS = ("base.en", "small", "medium", "large")
@@ -168,7 +170,10 @@ def memory_status() -> MemoryStatus | None:
                 values[key] = int(rest.split()[0])
         return MemoryStatus(values["MemTotal"] // 1024, values.get("MemAvailable", values["MemFree"]) // 1024)
     except (OSError, KeyError, ValueError, IndexError):
-        return None
+        pass
+    # Cross-platform plan, B7: macOS has no /proc/meminfo; the helper asks the system the way Activity Monitor does.
+    measured = process_tree.memory_mb()
+    return MemoryStatus(*measured) if measured is not None else None
 
 
 def gb_text(mb: int | float) -> str:
