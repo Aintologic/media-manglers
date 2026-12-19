@@ -24,10 +24,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Callable
 import uuid
 import wave
+
+from media_manglers.core import process_tree
 
 JOB_SCHEMA_VERSION = 1
 RESULT_SCHEMA_VERSION = 1
@@ -462,9 +465,64 @@ class _Background:
     status: str = "running"
 
 
+class _PauseWatch(threading.Thread):
+    """``Wait-MMWhilePaused`` while a step runs (cross-platform plan, B4): Pause in the Workbench holds every
+    program the run has going (FFmpeg, Whisper, the review video made alongside) so the PC is free, and Resume lets
+    them go on. The run itself waits at its next step, as before."""
+
+    LOOK_SECONDS = 0.5
+
+    def __init__(self, run: "_Run") -> None:
+        super().__init__(name="find-bug-reports-pause", daemon=True)
+        self.owner = run
+        self.done = threading.Event()
+        self.held: list[int] = []
+        self.paused = False
+
+    def run(self) -> None:
+        try:
+            while not self.done.wait(self.LOOK_SECONDS):
+                wanted = self.owner.pause_requested()
+                if wanted and not self.paused:
+                    self.hold()
+                elif not wanted and self.paused:
+                    self.release()
+        finally:
+            if self.paused:
+                self.release()
+
+    def hold(self) -> None:
+        self.paused = True
+        process_tree.mark_paused(True)
+        self.owner.announce_pause("")
+        for pid in self.owner.running_programs():
+            if process_tree.suspend_tree(pid):
+                self.held.append(pid)
+
+    def release(self) -> None:
+        for pid in reversed(self.held):
+            process_tree.resume_tree(pid)
+        self.held = []
+        self.paused = False
+        self.owner.pause_announced = False
+        process_tree.mark_paused(False)
+
+    def stop(self) -> None:
+        self.done.set()
+        self.join(timeout=10)
+
+
 class _Run:
-    def __init__(self, job: Job, helper: Helper, transcriber: Transcriber, progress: Progress | None) -> None:
+    def __init__(self, job: Job, helper: Helper, transcriber: Transcriber, progress: Progress | None,
+                 own_process: bool = False) -> None:
         self.job = job
+        # True when this program runs nothing but this job (the find-bug-reports command): every program under
+        # it is then one of the run's, Whisper included, and Pause holds them all.
+        self.own_process = own_process
+        self.running: set[subprocess.Popen] = set()
+        self.watch: _PauseWatch | None = None
+        self.pause_announced = False
+        self._announce_lock = threading.Lock()
         self.helper = helper
         self.transcriber = transcriber
         self.progress = progress or (lambda record: None)
@@ -489,14 +547,23 @@ class _Run:
 
     def tool(self, arguments: list[str], step: str, timeout: float | None = None) -> subprocess.CompletedProcess:
         try:
-            done = subprocess.run(arguments, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=timeout, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired:
-            self.log(f"{step} took longer than {timeout} seconds and was stopped.", "WARN")
-            return subprocess.CompletedProcess(arguments, 124, "", "")
+            process = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
         except OSError as exc:
             self.log(f"{step} could not start: {exc}", "WARN")
             return subprocess.CompletedProcess(arguments, 127, "", str(exc))
+        # Known while it runs, so Pause can hold it.
+        self.running.add(process)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process_tree.stop_tree(process)
+            process.communicate()
+            self.log(f"{step} took longer than {timeout} seconds and was stopped.", "WARN")
+            return subprocess.CompletedProcess(arguments, 124, "", "")
+        finally:
+            self.running.discard(process)
+        done = subprocess.CompletedProcess(arguments, process.returncode, stdout or "", stderr or "")
         with open(self.log_path, "a", encoding="utf-8") as handle:
             if done.stdout.strip():
                 handle.write(f"----- STDOUT: {step} -----\n{done.stdout.rstrip()}\n")
@@ -518,15 +585,39 @@ class _Run:
     def skip_requested(self, source: str) -> bool:
         return bool(source) and any(str(item).lower() == source.lower() for item in self._control().get("skip") or [])
 
+    def pause_requested(self) -> bool:
+        return bool(self._control().get("pause")) and not self.skip_requested(self.current)
+
+    def announce_pause(self, where: str) -> None:
+        """Say once per pause that the run is paused, whether the step or the pause watch saw it first."""
+
+        with self._announce_lock:
+            if self.pause_announced:
+                return
+            self.pause_announced = True
+        self.log(f"Paused by you{' during ' + where if where else ''}. The run continues when you press Resume.")
+
+    def running_programs(self) -> list[int]:
+        """The programs Pause holds: every one under this program when it runs only this job, else the ones
+        the run started itself (its tools and review videos; Whisper runs inside the helper, not here)."""
+
+        if self.own_process:
+            return process_tree.children()
+        found = [process.pid for process in list(self.running) if process.poll() is None]
+        found += [entry.process.pid for entry in list(self.background.values()) if entry.process.poll() is None]
+        return found
+
     def checkpoint(self, where: str = "") -> None:
         """``Invoke-MMRunControlCheck`` between two steps: wait while paused, stop the recording if skipped."""
 
         if not self.job.run_control_path:
             return
-        if not self.skip_requested(self.current) and self._control().get("pause"):
-            self.log(f"Paused by you{' during ' + where if where else ''}. The run continues when you press Resume.")
-            while self._control().get("pause") and not self.skip_requested(self.current):
+        if self.pause_requested():
+            self.announce_pause(where)
+            while self.pause_requested():
                 time.sleep(0.5)
+            if self.watch is None:
+                self.pause_announced = False
         if self.skip_requested(self.current):
             raise _Skip(f"{SKIP_PREFIX}: skipped by you ({Path(self.current).name}).")
 
@@ -591,9 +682,14 @@ class _Run:
     # The steps.
 
     def run(self) -> dict[str, Any]:
+        self.watch = _PauseWatch(self) if self.job.run_control_path else None
+        if self.watch is not None:
+            self.watch.start()
         try:
             return self._run()
         finally:
+            if self.watch is not None:
+                self.watch.stop()
             self.drop_unclaimed_background()
 
     def _run(self) -> dict[str, Any]:
@@ -1631,18 +1727,19 @@ def _print_progress(record: dict[str, Any]) -> None:
 
 
 def run(job: Job | dict[str, Any], *, helper: Helper | None = None, transcriber: Transcriber | None = None,
-        progress: Progress | None = None) -> dict[str, Any]:
+        progress: Progress | None = None, own_process: bool = False) -> dict[str, Any]:
     """Run Find my bug reports. ``helper``, ``transcriber`` and ``progress`` stand in for the real helpers,
-    Whisper and the Workbench's progress lines in tests."""
+    Whisper and the Workbench's progress lines in tests. ``own_process``: this program runs only this job, so
+    Pause may hold every program under it."""
 
     job = job if isinstance(job, Job) else Job.from_dict(job)
     job.check()
     helper = helper or call_helper
-    result = _Run(job, helper, transcriber or whisper_transcriber(helper), progress).run()
+    result = _Run(job, helper, transcriber or whisper_transcriber(helper), progress, own_process).run()
     return {"schema_version": RESULT_SCHEMA_VERSION, **result}
 
 
 def run_from_request(payload: dict[str, Any]) -> dict[str, Any]:
     """The ``find-bug-reports`` command: the job is the request's payload; progress goes to standard output."""
 
-    return run(Job.from_dict(payload), progress=_print_progress)
+    return run(Job.from_dict(payload), progress=_print_progress, own_process=True)

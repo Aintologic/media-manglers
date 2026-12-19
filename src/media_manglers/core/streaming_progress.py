@@ -125,12 +125,19 @@ def run(
             reader.start()
         last_look = clock()
         last_report = last_look
+        paused_seen = process_tree.paused_seconds()
         try:
             while process.poll() is None:
                 now = clock()
                 if now - last_look > SUSPENDED_GAP_SECONDS:
                     state["moved"] = min(state["moved"] + (now - last_look), now)
                 last_look = now
+                # Cross-platform plan, B4: on macOS and Linux Pause holds the tool but not this reader, so the
+                # time it was held is not a stall either.
+                paused = process_tree.paused_seconds()
+                if paused > paused_seen:
+                    state["moved"] = min(state["moved"] + (paused - paused_seen), now)
+                    paused_seen = paused
                 if now - state["moved"] > stall_seconds:
                     raise Stalled(stall_message(state["at"]))
                 if on_report is not None and now - last_report >= report_seconds:

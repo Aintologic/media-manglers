@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import threading
+import time
 from typing import Any
 
 try:  # macOS and Linux need it; Windows keeps using its own tools.
@@ -121,6 +123,44 @@ def _pause(pid: int, *, suspend: bool) -> bool:
     if os.name == "nt":
         return False
     return _group_signal(pid, signal.SIGSTOP if suspend else signal.SIGCONT)
+
+
+def children(pid: int | None = None) -> list[int]:
+    """The programs this one (by default this very program) started and that still run; [] without psutil."""
+
+    if psutil is None:
+        return []
+    try:
+        return [child.pid for child in psutil.Process(os.getpid() if pid is None else pid).children()]
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return []
+
+
+# How long this program has held its tools paused, for a read that would otherwise call a paused tool stalled
+# (``streaming_progress``). Windows suspends the reader with the tool, so it never needs this.
+_pause_lock = threading.Lock()
+_paused_since: float | None = None
+_paused_total = 0.0
+
+
+def mark_paused(paused: bool) -> None:
+    """Note that this program's tools were paused (True) or resumed (False)."""
+
+    global _paused_since, _paused_total
+    with _pause_lock:
+        if paused and _paused_since is None:
+            _paused_since = time.monotonic()
+        elif not paused and _paused_since is not None:
+            _paused_total += time.monotonic() - _paused_since
+            _paused_since = None
+
+
+def paused_seconds() -> float:
+    """Every second this program's tools have been paused, the pause going on now included."""
+
+    with _pause_lock:
+        ongoing = time.monotonic() - _paused_since if _paused_since is not None else 0.0
+        return _paused_total + ongoing
 
 
 def memory_mb() -> tuple[int, int] | None:
