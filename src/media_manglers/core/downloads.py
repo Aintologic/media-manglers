@@ -113,7 +113,9 @@ def _is_certificate_problem(exc: BaseException) -> bool:
 def is_disk_full(exc: BaseException) -> bool:
     import errno  # noqa: PLC0415
 
-    return any(isinstance(item, OSError) and (item.errno == errno.ENOSPC or getattr(item, "winerror", None) in (39, 112))
+    # F5: a user's share of the drive used up (EDQUOT, macOS and Linux) leaves no room either.
+    full = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+    return any(isinstance(item, OSError) and (item.errno in full or getattr(item, "winerror", None) in (39, 112))
                for item in _causes(exc))
 
 

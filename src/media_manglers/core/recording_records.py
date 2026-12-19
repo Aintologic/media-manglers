@@ -146,6 +146,8 @@ class LibraryTooNew(ValueError):
 # device that is not connected, and a network path or network that cannot be reached.
 _DRIVE_ERRORS = {21, 23, 53, 59, 64, 67, 1117, 1167, 1231, 1232}
 _HELD_ERRORS = {32, 33}
+# A full drive, or the user's share of it used up (macOS and Linux).
+_FULL_ERRORS = frozenset(code for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if code is not None)
 
 
 def plain_problem(exc: BaseException, root: Path | None = None) -> tuple[str, str]:
@@ -167,7 +169,8 @@ def plain_problem(exc: BaseException, root: Path | None = None) -> tuple[str, st
                 "Starting again will not fix this. The app keeps daily copies in its backups folder: "
                 f"{folder / 'backups'}")
     if "database is locked" in text or "database table is locked" in text or winerror in _HELD_ERRORS or (
-            number in (errno.EDEADLK, errno.EACCES) and winerror is None and "lock" in text):
+            number in (errno.EDEADLK, errno.EACCES) and winerror is None and "lock" in text) or (
+            os.name != "nt" and number == errno.EBUSY):
         return ("Your library file is locked by another program, so it could not be opened.",
                 "Wait a moment, then start the "
                 "Workbench again.")
@@ -175,7 +178,19 @@ def plain_problem(exc: BaseException, root: Path | None = None) -> tuple[str, st
             isinstance(exc, OSError) and folder.anchor and not Path(folder.anchor).exists()):
         return ("The drive that holds your library could not be read.",
                 "Check that the drive is connected and working, then start the Workbench again.")
+    # Cross-platform plan, F5: the macOS and Linux numbers for the refusals Windows names by its own.
+    if os.name != "nt" and number == errno.EROFS:
+        return ("The drive that holds your library can only be read, so the library could not be opened.",
+                f"Move the library to a drive you can write to, or make this one writable, then start the Workbench "
+                f"again: {folder}")
+    if os.name != "nt" and number in _FULL_ERRORS:
+        return ("The drive that holds your library is full.",
+                "Free some space on it, then start the Workbench again.")
     if isinstance(exc, PermissionError) or winerror == 5 or "unable to open database file" in text:
+        if os.name != "nt":
+            return ("Your computer refused access to your library file.",
+                    "Check that your account can open the library folder, then start the Workbench again: "
+                    f"{folder}")
         return ("Windows refused access to your library file.",
                 "Check that your Windows account can open the library folder, then start the Workbench again: "
                 f"{folder}")
