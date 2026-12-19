@@ -14,6 +14,9 @@ backend on every system.
 | D2 | The app's own FFmpeg and Python are found under their macOS and Linux names. | `tests/test_app_folders_posix.py` |
 | F1 | Replacing the Inbox ledger with a backup is one safe step on macOS and Linux (hard link, then `os.replace`; a copy on drives without hard links). | `tests/test_replace_file_posix.py` (7); 4 fail on the old code. |
 | A1, first workflow | Find my bug reports runs in Python: `media_manglers/workflows/find_bug_reports.py`, command `find-bug-reports`, versioned job. | Its package matches the PowerShell version's in all 109 files on three synthetic recordings, and its result matches key for key (`tests/test_find_bug_reports_python.py`). |
+| B3 | Stop in the Workbench, a stalled read and a stopped readiness check end the program and everything it started on macOS and Linux (`core/process_tree.py::stop_tree`). Windows keeps `taskkill /T`. | `tests/test_process_tree_posix.py`; the three stop tests fail on the old code. |
+| B4 | Pause in the Python Find my bug reports holds the step's running programs (its tool, the review video made alongside and, run as the `find-bug-reports` command, Whisper) and Resume lets them go on, as `Wait-MMWhilePaused` does. A read is not called stalled for the time it was paused. | `tests/test_find_bug_reports_pause_posix.py` (8); 7 fail on the old code. |
+| B7 | The memory a Whisper model needs is known on a Mac (`process_tree.memory_mb`); Linux still reads `/proc/meminfo` first. | `tests/test_process_tree_posix.py`; fails on the old code. |
 
 The PowerShell reference: `tools/validation/workflow3_reference.py freeze --engine powershell` ran the real
 `Invoke-CodexEvidencePackageBatch` under PowerShell 7.4 on Ubuntu 24.04 with a stand-in Whisper, and saved a
@@ -43,7 +46,12 @@ all 52 new tests pass. The failures left need Windows or PowerShell and failed b
 3. **Whisper timing.** The PowerShell version plans a time budget for Whisper (`whisper-plan`, calibration) and
    stops a run that overruns it. The Python version calls Whisper with no budget yet.
 4. **Review Media Inbox** (the second workflow): not started. Freeze a reference run first, as for Workflow 3.
-5. **S items still open on the ticket path:** A2, A3, B3, B7, E2, F5, G3, I3.
+5. **S items still open on the ticket path:** A2, A3, E2, F5, G3, I3.
+6. **psutil in the Mac and Linux packages.** Stop, pause and memory use `psutil` (BSD-3-Clause), declared in
+   `pyproject.toml` for macOS and Linux only (decided on 18 December). When the Mac and Linux packages are built,
+   they must ship it and credit it in their third-party notices. The Windows package is unchanged and does not
+   ship it. Without it, stop and pause fall back to the program's own process group, and the Mac's memory is
+   unknown again.
 
 ## Found on the way
 
