@@ -17,6 +17,9 @@ backend on every system.
 | B3 | Stop in the Workbench, a stalled read and a stopped readiness check end the program and everything it started on macOS and Linux (`core/process_tree.py::stop_tree`). Windows keeps `taskkill /T`. | `tests/test_process_tree_posix.py`; the three stop tests fail on the old code. |
 | B4 | Pause in the Python Find my bug reports holds the step's running programs (its tool, the review video made alongside and, run as the `find-bug-reports` command, Whisper) and Resume lets them go on, as `Wait-MMWhilePaused` does. A read is not called stalled for the time it was paused. | `tests/test_find_bug_reports_pause_posix.py` (8); 7 fail on the old code. |
 | B7 | The memory a Whisper model needs is known on a Mac (`process_tree.memory_mb`); Linux still reads `/proc/meminfo` first. | `tests/test_process_tree_posix.py`; fails on the old code. |
+| F5 | A library on a read-only or full drive, or held by another program, gets plain words on macOS and Linux (`recording_records.plain_problem`); a refused library no longer says "Windows refused access" there. A used-up disk quota counts as a full drive for downloads. Windows wording unchanged. | `tests/test_file_errors_posix.py` (7); 6 checks fail on the old code. |
+| A3 | The backend script's default path (`.\\Video Mangler.ps1`) and paths saved on Windows are found on macOS and Linux (`job_spec.py::resolved_script_path`). | `tests/test_script_path_posix.py` (4); 3 fail on the old code. |
+| G3 | The folder program is named per system: File Explorer, Finder, "the file manager" (`metadata.py::file_manager_name`). Opening already went through Qt and `Invoke-Item`, which work on all three (read in the code, not tried on a Mac). The backend's log line still says "Windows Explorer". | `tests/test_file_manager_name.py` (2). |
 
 The PowerShell reference: `tools/validation/workflow3_reference.py freeze --engine powershell` ran the real
 `Invoke-CodexEvidencePackageBatch` under PowerShell 7.4 on Ubuntu 24.04 with a stand-in Whisper, and saved a
@@ -46,7 +49,8 @@ all 52 new tests pass. The failures left need Windows or PowerShell and failed b
 3. **Whisper timing.** The PowerShell version plans a time budget for Whisper (`whisper-plan`, calibration) and
    stops a run that overruns it. The Python version calls Whisper with no budget yet.
 4. **Review Media Inbox** (the second workflow): not started. Freeze a reference run first, as for Workflow 3.
-5. **S items still open on the ticket path:** A2, A3, E2, F5, G3, I3.
+5. **S items still open on the ticket path:** A2 (PowerShell row in Dependencies), E2 (finding other Pythons
+   without the `py` launcher), I3 (the Linux package must carry the Qt window libraries).
 6. **psutil in the Mac and Linux packages.** Stop, pause and memory use `psutil` (BSD-3-Clause), declared in
    `pyproject.toml` for macOS and Linux only (decided on 18 December). When the Mac and Linux packages are built,
    they must ship it and credit it in their third-party notices. The Windows package is unchanged and does not
@@ -54,6 +58,10 @@ all 52 new tests pass. The failures left need Windows or PowerShell and failed b
    unknown again.
 
 ## Found on the way
+
+- `tests/test_folder_rule_everywhere.py` (temporary output folder refused) passes in a clean checkout but fails
+  in a checkout that has an `AREA51` folder, with or without this wave's changes, and then leaves a folder named
+  `C:\\work\\temp\\_VIDEO_OUTPUT` in the repository root on Linux. Not caused by this wave; worth a look.
 
 - Under PowerShell 7, `Read-MMSavedVoiceDetection` never reuses a saved voice result, because PowerShell 7 reads
   the saved time as a date. Windows PowerShell 5.1, which Windows uses, reads it as text. The Python version
