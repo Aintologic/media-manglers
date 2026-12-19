@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +82,9 @@ class JobSpec:
             raise ValueError("outputFolder is required.")
 
     def resolved_script_path(self) -> str:
-        script = Path(self.script_path)
+        # Cross-platform plan, A3: the default (and settings saved on Windows) write the script as
+        # ".\\Video Mangler.ps1"; on macOS and Linux a backslash is part of a file name, not a separator.
+        script = Path(self.script_path if os.name == "nt" else self.script_path.replace("\\", "/"))
         if script.is_absolute() or not self.repo_root:
             return str(script)
         return str(Path(self.repo_root) / script)
