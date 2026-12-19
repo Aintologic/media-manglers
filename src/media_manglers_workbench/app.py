@@ -133,6 +133,7 @@ from .metadata import (
     WORKFLOW_REVIEW_NEW_VIDEOS,
     WORKFLOW_TRANSCRIPT_ONLY,
     WORKFLOWS,
+    file_manager_name,
     SettingMetadata,
     normalize_workflow,
 )
@@ -8064,7 +8065,8 @@ class WorkbenchWindow(QMainWindow):
         folder_ready = bool(candidate.evidence_folder and candidate.evidence_folder.is_dir())
         self.open_candidate_button.setEnabled(folder_ready)
         if folder_ready:
-            self.open_candidate_button.setToolTip("Open this candidate's local evidence folder in Windows Explorer.")
+            self.open_candidate_button.setToolTip(
+                f"Open this candidate's local evidence folder in {file_manager_name()}.")
             self.open_candidate_status.setText("Candidate folder is available locally.")
         else:
             self.open_candidate_button.setToolTip(

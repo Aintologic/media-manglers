@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 from typing import Any
 
 from media_manglers.core import whisper_fit
+
+
+def file_manager_name(platform: str | None = None) -> str:
+    """What this system calls the program that shows folders (cross-platform plan, G3)."""
+
+    platform = sys.platform if platform is None else platform
+    if platform == "win32":
+        return "File Explorer"
+    if platform == "darwin":
+        return "Finder"
+    return "the file manager"
 
 
 WORKFLOW_FULL_REVIEW = "1"
@@ -1357,7 +1369,7 @@ SETTING_METADATA: tuple[SettingMetadata, ...] = (
         (WORKFLOW_FULL_REVIEW, WORKFLOW_TRANSCRIPT_ONLY, WORKFLOW_CODEX_EVIDENCE, WORKFLOW_ARCHIVE_CATALOG),
         False,
         "bool",
-        "Open the output folder in Explorer after a successful run.",
+        f"Open the output folder in {file_manager_name()} after a successful run.",
     ),
     SettingMetadata(
         "debug_mode",
