@@ -6,9 +6,17 @@ has the helpers write the package. This module does the same steps in the same o
 with the same requests, in this process. ``tools/validation/workflow3_reference.py`` checks that a package it
 makes matches the PowerShell version's, file by file, on the same synthetic recordings.
 
-Not moved yet (a job that asks for them is refused with a plain message): resuming a package (``resume_root``),
-Full Review's reuse of its own transcript (``existing_transcript_*``), and a skip pressed after a recording's
-transcription has finished.
+Not moved yet (a job that asks for them is refused with a plain message): resuming a package (``resume_root``) and
+Full Review's reuse of its own transcript (``existing_transcript_*``). A skip pressed after a recording's
+transcription has finished is not handled the PowerShell way yet either (that version leaves the recording out and
+builds the package from the rest): here the run removes that recording's files and stops before any package is
+written, so nothing of it is ever delivered (round A1).
+
+Round A1 (Windows first) gives the job what ``Video Mangler.ps1`` does around its batch when the Workbench runs it:
+the Whisper check and device choice (``whisper_device``), Whisper run as a program of its own under the same time
+budget and watchdog (``whisper_budget``), the console lines and progress the Workbench page reads, and the run's
+low priority. Every file step waits a short, bounded time for another program that holds the file for a moment,
+then goes on or stops with a plain message naming that program (``safe_write``).
 """
 
 from __future__ import annotations
@@ -30,7 +38,7 @@ from typing import Any, Callable
 import uuid
 import wave
 
-from media_manglers.core import process_tree
+from media_manglers.core import process_tree, safe_write
 
 JOB_SCHEMA_VERSION = 1
 RESULT_SCHEMA_VERSION = 1
@@ -42,6 +50,17 @@ STOP_AFTER = ("Transcription", "Consolidation", "Package")
 RENDER_DENSITY = ("Compact", "Dense")
 SPEECH_MODES = ("Auto", "Sparse", "Continuous")
 SKIP_PREFIX = "MM_SKIP_REQUESTED"
+WHISPER_DEVICES = ("", "Auto", "CPU", "GPU")
+SPEECH_NOT_SET_UP = ("Speech recognition is not set up yet, so Local Whisper cannot run. In the Workbench, open "
+                     "Settings > Dependencies and choose Set up on the Speech recognition row, then try again.")
+GPU_NOT_CAPABLE = ("WhisperDevice GPU was requested, but the selected Local Whisper runtime is not GPU-capable on "
+                   "this machine.")
+LATE_SKIP_STOP = (
+    "You skipped {names} after its transcript was written. The new version of Find my bug reports cannot leave a "
+    "transcribed recording out of a package yet, so it removed that recording's files and stopped before writing "
+    "the package: nothing of it was delivered. Run it again without that recording, or turn on “Use the previous "
+    "version of Find my bug reports” in Settings > Advanced / Diagnostics, which leaves it out and builds the "
+    "package from the rest.")
 # The PowerShell version keeps every file in a package under 240 characters, on every system.
 PATH_BUDGET = 240
 _LONGEST_SUFFIX = len(os.sep + "transcript" + os.sep + "sources" + os.sep + ".transcript.quality.json")
@@ -123,6 +142,11 @@ class Job:
     existing_transcript_json_path: str = ""
     voice_detection_stall_timeout_seconds: int = 600
     run_control_path: str = ""
+    # Round A1: Auto, CPU or GPU makes the job check Whisper and choose the device itself, as the script does before
+    # its batch; blank keeps ``can_use_whisper_gpu`` as given (tests and the comparison tool).
+    whisper_device: str = ""
+    # The Workbench's "run at low priority": the job and every program it starts run below normal.
+    low_priority: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Job":
@@ -145,6 +169,8 @@ class Job:
                               ("speech_mode", SPEECH_MODES)):
             if getattr(self, name) not in allowed:
                 raise WorkflowError(f"{name} must be one of {', '.join(allowed)}, not {getattr(self, name)!r}.")
+        if self.whisper_device not in WHISPER_DEVICES:
+            raise WorkflowError(f"whisper_device must be Auto, CPU or GPU, not {self.whisper_device!r}.")
         if str(self.resume_root).strip():
             raise WorkflowError("Continuing an earlier package is not in the Python version of Find my bug reports "
                                 "yet; run it with the PowerShell version.")
@@ -379,35 +405,56 @@ def _json_text(value: Any) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False)
 
 
+# Every file step goes through ``safe_write``: when another program (an antivirus scan, an indexer, a backup) holds
+# the file for a moment, the step waits a short, bounded time, then succeeds or raises ``FileInUse`` naming that
+# program. A file the app holds itself is never waited for.
+FILE_STEP_SECONDS = 10.0
+_APPEND_PAUSES = (0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+def _budget() -> safe_write.StepBudget:
+    return safe_write.StepBudget(per_file=FILE_STEP_SECONDS, per_step=3 * FILE_STEP_SECONDS)
+
+
 def _write_text(path: Path, text: str) -> None:
     # Text mode: lines end the way this system ends them, as PowerShell's ConvertTo-Json writes them.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(text)
+    safe_write.write_text(path, text)
 
 
-def _remove(path: Path, tries: int = 10) -> None:
-    """``Remove-MMScratchPath``: a file or folder, tried a few times."""
+def _append(path: Path, text: str, sleep: Callable[[float], None] = time.sleep) -> None:
+    """A few lines added to the run log, waiting up to about a second and a half for a program that has it open
+    for a moment; then ``FileInUse`` naming that program."""
 
-    for attempt in range(tries):
+    for pause in (*_APPEND_PAUSES, None):
         try:
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
-            elif os.path.lexists(path):
-                path.unlink()
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(text)
             return
-        except OSError:
-            if attempt == tries - 1:
-                return
-            time.sleep(0.2)
+        except PermissionError as exc:
+            if pause is None:
+                names = ", ".join(safe_write.holders([path])) or "another program"
+                raise safe_write.FileInUse(f"{path.name} could not be written: {names} has it open. "
+                                           f"({path})") from exc
+            sleep(pause)
+
+
+def _remove(path: Path) -> None:
+    """``Remove-MMScratchPath``: a file or folder, gone. Waits a short, bounded time while another program holds
+    it; raises ``FileInUse`` (naming that program) or ``FileStepRefused`` when it could not be removed."""
+
+    target = Path(os.path.abspath(path))
+    if not os.path.lexists(target):
+        return
+    safe_write.remove_disposable_tree(target, within=target.parent, budget=_budget())
 
 
 def _move(source: Path, destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.replace(source, destination)
-    except OSError:
-        shutil.move(str(source), str(destination))
+    """A file the run made, put in place under its final name (an older one of the run's own is replaced)."""
+
+    destination = Path(os.path.abspath(destination))
+    if os.path.lexists(destination):
+        safe_write.remove(destination, budget=_budget())
+    safe_write.move(Path(os.path.abspath(source)), destination, budget=_budget())
 
 
 def _non_empty(path: Path) -> bool:
@@ -498,6 +545,12 @@ class _PauseWatch(threading.Thread):
         for pid in self.owner.running_programs():
             if process_tree.suspend_tree(pid):
                 self.held.append(pid)
+        if not self.held:
+            # Nothing could be held where the system offers no way without psutil (Windows: its package does not ship
+            # it). The run still frees the PC (round A1): Whisper waits at its next 30-second window, the run's short
+            # FFmpeg steps finish their few seconds, and the review video made alongside is stopped and made again
+            # after the transcripts.
+            self.owner.stop_background_for_pause()
 
     def release(self) -> None:
         for pid in reversed(self.held):
@@ -513,9 +566,11 @@ class _PauseWatch(threading.Thread):
 
 
 class _Run:
-    def __init__(self, job: Job, helper: Helper, transcriber: Transcriber, progress: Progress | None,
-                 own_process: bool = False) -> None:
+    def __init__(self, job: Job, helper: Helper, transcriber: Transcriber | None, progress: Progress | None,
+                 own_process: bool = False, console: Callable[[str], None] | None = None) -> None:
         self.job = job
+        # The plain lines the PowerShell version prints while it runs; the Workbench page reads them.
+        self.console = console or (lambda line: None)
         # True when this program runs nothing but this job (the find-bug-reports command): every program under
         # it is then one of the run's, Whisper included, and Pause holds them all.
         self.own_process = own_process
@@ -524,7 +579,9 @@ class _Run:
         self.pause_announced = False
         self._announce_lock = threading.Lock()
         self.helper = helper
+        # No stand-in: Whisper runs as a program of its own, under the PowerShell version's time budget.
         self.transcriber = transcriber
+        self.whisper: Any = None
         self.progress = progress or (lambda record: None)
         self.output_root = Path(os.path.abspath(job.output_folder)) / PACKAGE_FOLDER
         self.transcripts = self.output_root / "transcript" / "sources"
@@ -538,8 +595,35 @@ class _Run:
 
     def log(self, message: str, level: str = "INFO") -> None:
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with open(self.log_path, "a", encoding="utf-8") as handle:
-            handle.write(f"[{stamp}] [{level}] {message}\n")
+        try:
+            _append(self.log_path, f"[{stamp}] [{level}] {message}\n")
+        except safe_write.FileInUse as exc:
+            raise WorkflowError(f"The run log could not be written, so the run stopped: {exc}") from exc
+
+    def out(self, line: str) -> None:
+        """A plain line on the console, as the PowerShell version's ``Write-Host``."""
+
+        self.console(line)
+
+    def discard(self, path: Path) -> None:
+        """A working file of the run's own removed. If another program still holds it after the short wait, the run
+        log names that program and the run goes on: it is scratch, and nothing of it goes into the package."""
+
+        try:
+            _remove(path)
+        except (safe_write.FileInUse, safe_write.FileStepRefused) as exc:
+            self.log(f"A temporary file was left for a later clean-up: {exc}", "WARN")
+
+    def remove_or_stop(self, path: Path) -> None:
+        """A file that must not stay (a skipped recording's, a working WAV in the package) removed, or the run stops
+        with a plain message naming the program that holds it: never a package with it inside."""
+
+        try:
+            _remove(path)
+        except (safe_write.FileInUse, safe_write.FileStepRefused) as exc:
+            # As safe_write's own messages: name the program and stop; never advise closing it (it may be protection).
+            raise WorkflowError(f"{exc} The run stopped so that it does not stay in the package. Wait a moment, then "
+                                "run Find my bug reports again.") from exc
 
     def say(self, phase: str, phase_index: int, activity: str, **extra: Any) -> None:
         self.progress({"schema": "MM_PROGRESS_V1", "phase": phase, "phase_index": phase_index, "phase_count": 4,
@@ -564,11 +648,16 @@ class _Run:
         finally:
             self.running.discard(process)
         done = subprocess.CompletedProcess(arguments, process.returncode, stdout or "", stderr or "")
-        with open(self.log_path, "a", encoding="utf-8") as handle:
-            if done.stdout.strip():
-                handle.write(f"----- STDOUT: {step} -----\n{done.stdout.rstrip()}\n")
-            if done.stderr.strip():
-                handle.write(f"----- STDERR: {step} -----\n{done.stderr.rstrip()}\n")
+        text = ""
+        if done.stdout.strip():
+            text += f"----- STDOUT: {step} -----\n{done.stdout.rstrip()}\n"
+        if done.stderr.strip():
+            text += f"----- STDERR: {step} -----\n{done.stderr.rstrip()}\n"
+        if text:
+            try:
+                _append(self.log_path, text)
+            except safe_write.FileInUse as exc:
+                raise WorkflowError(f"The run log could not be written, so the run stopped: {exc}") from exc
         return done
 
     # Pause and skip, pressed in the Workbench (the same run-control file the PowerShell version reads).
@@ -599,27 +688,60 @@ class _Run:
 
     def running_programs(self) -> list[int]:
         """The programs Pause holds: every one under this program when it runs only this job, else the ones
-        the run started itself (its tools and review videos; Whisper runs inside the helper, not here)."""
+        the run started itself (its tools, Whisper and the review videos)."""
 
-        if self.own_process:
-            return process_tree.children()
-        found = [process.pid for process in list(self.running) if process.poll() is None]
-        found += [entry.process.pid for entry in list(self.background.values()) if entry.process.poll() is None]
+        found = process_tree.children() if self.own_process else []
+        if not found:
+            found = [process.pid for process in list(self.running) if process.poll() is None]
+            found += [entry.process.pid for entry in list(self.background.values()) if entry.process.poll() is None]
         return found
 
-    def checkpoint(self, where: str = "") -> None:
-        """``Invoke-MMRunControlCheck`` between two steps: wait while paused, stop the recording if skipped."""
+    def stop_background_for_pause(self) -> None:
+        """Pause where no program can be held: the review videos made alongside stop and leave nothing behind; each
+        is made again, whole, when the package needs it. One the package is already waiting for finishes."""
+
+        for entry in list(self.background.values()):
+            if entry.claimed or entry.process.poll() is not None:
+                continue
+            entry.status = "stopped_for_pause"
+            self.log(f"Paused: the review video made alongside, {entry.path.name}, was stopped so your PC is free; "
+                     "it is made again after the transcripts.")
+            self.stop_background(entry)
+
+    def checkpoint(self, where: str = "") -> float:
+        """``Invoke-MMRunControlCheck`` between two steps: wait while paused, stop the recording if skipped.
+        Returns the seconds it waited, which a time limit does not count."""
 
         if not self.job.run_control_path:
-            return
+            return 0.0
+        waited = 0.0
         if self.pause_requested():
             self.announce_pause(where)
+            began = time.monotonic()
             while self.pause_requested():
                 time.sleep(0.5)
+            waited = time.monotonic() - began
             if self.watch is None:
                 self.pause_announced = False
         if self.skip_requested(self.current):
             raise _Skip(f"{SKIP_PREFIX}: skipped by you ({Path(self.current).name}).")
+        return waited
+
+    def pause_point(self, where: str, source: str) -> float:
+        """``Wait-MMWhilePaused -Where``, before each recording's audio snippets, each narration clip and each review
+        video, as the PowerShell version waits there (round A1). Where no program can be held (Windows), this is
+        where Pause holds the run's last steps. A skip of ``source`` ends the wait; the caller then leaves it out."""
+
+        self.current = source
+        if not self.job.run_control_path or not self.pause_requested():
+            return 0.0
+        self.announce_pause(where)
+        began = time.monotonic()
+        while self.pause_requested():
+            time.sleep(0.5)
+        if self.watch is None:
+            self.pause_announced = False
+        return time.monotonic() - began
 
     # The review video made while Whisper listens (``Start-MMBackgroundReviewVideo``).
 
@@ -648,10 +770,10 @@ class _Run:
         if entry.process.poll() is None:
             entry.process.kill()
             entry.process.wait()
-        _remove(entry.temporary)
-        if remove_finished:
-            _remove(entry.path)
         self.background = {key: value for key, value in self.background.items() if value is not entry}
+        self.discard(entry.temporary)
+        if remove_finished:
+            self.discard(entry.path)
 
     def finish_background(self, entry: _Background, timeout: float | None) -> bool:
         """``Complete-MMBackgroundReviewVideo``: wait for it, then keep it or say it failed."""
@@ -664,11 +786,14 @@ class _Run:
             self.stop_background(entry)
             entry.status = "failed"
             return False
+        if entry.status != "running":
+            # Stopped by Pause while this waited: it is made again later, nothing failed.
+            return False
         if code == 0 and _non_empty(entry.temporary):
             _move(entry.temporary, entry.path)
             entry.status = "created"
             return True
-        _remove(entry.temporary)
+        self.discard(entry.temporary)
         entry.status = "failed"
         self.log(f"The review video made in the background failed for {entry.path.name}.", "WARN")
         return False
@@ -697,10 +822,14 @@ class _Run:
         recordings, source_root, listing = find_recordings(job.input_path, job.recurse)
         for folder in (self.output_root, self.transcripts, self.audio):
             folder.mkdir(parents=True, exist_ok=True)
-        self.log_path.write_text(f"==== Codex evidence package run started: "
-                                 f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ====\n", encoding="utf-8")
+        _write_text(self.log_path, f"==== Codex evidence package run started: "
+                                   f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ====\n")
         self.log(f"PHASE: Codex Evidence Package - Processing {len(recordings)} local video item(s)")
         self.log(f"Engine: Python ({sys.version.split()[0]}); output root: {self.output_root}")
+        self.out("")
+        self.out("==== Codex Evidence Package ====")
+        self.out(f"Processing {len(recordings)} local video item(s)")
+        self.choose_whisper_device()
         roles = parse_track_roles(job.track_roles)
         self.roles, self.roles_key = roles, track_roles_key(roles)
         self.glossary = word_list(job.transcription_glossary_entries)
@@ -711,7 +840,8 @@ class _Run:
             for entry in list(self.background.values()):
                 self.finish_background(entry, timeout=None)
             entries.append(self.transcribe_one(video, number, len(recordings), source_root, listing))
-        _remove(self.voice_work)
+        self.discard(self.voice_work)
+        self.stop_for_late_skips(entries)
         self.remove_package_wavs()
         counts = _counts(entries)
         stage = self.stage_manifest(entries)
@@ -737,6 +867,7 @@ class _Run:
             if str(warning).strip():
                 self.log(f"Repo hint warning: {warning}", "WARN")
         if job.stop_after == "Consolidation":
+            self.stop_for_late_skips(entries)
             self.remove_package_wavs()
             written = self.write_package(detect, [], [])
             stage["completed_stage"] = "Consolidation"
@@ -751,9 +882,12 @@ class _Run:
                                       "candidate item(s)")
         frames = self.frame_tasks(detect.get("frame_tasks") or [])
         audio = self.audio_tasks(detect.get("audio_tasks") or [])
+        self.stop_for_late_skips(entries)
         self.remove_package_wavs()
         written = self.write_package(detect, frames, audio)
         self.narration_evidence(entries)
+        # The last look before the run ends: a skip pressed while the package was written takes the package away.
+        self.stop_for_late_skips(entries)
         integrity = written.get("artifact_integrity") or {}
         totals = integrity.get("totals") or {}
         categories = integrity.get("categories") or {}
@@ -771,7 +905,13 @@ class _Run:
         if counts["completed"] + counts["skipped"] == 0:
             raise WorkflowError("Codex evidence package mode produced zero usable transcript outputs. See "
                                 "manifest.json for recorded failures.")
-        self.say("Package complete", 4, "Package complete", terminal_state="failed" if problems else "succeeded")
+        activity = (f"Package built, but {len(problems)} recording(s) could not be used" if problems else
+                    "Package rendering and integrity checks succeeded")
+        self.say("Rich rendering", 4, activity, progress_kind="work_units",
+                 completed=int(totals.get("written_count") or 0), total=int(totals.get("deduplicated_count") or 0),
+                 latest_artifact_path=str(written.get("manifest_path") or ""),
+                 terminal_state="failed" if problems else "succeeded")
+        self.summary(entries, written, counts, problems, no_narration)
         return {
             "OutputRoot": str(self.output_root),
             "CompletedCount": counts["completed"], "SkippedCount": counts["skipped"],
@@ -790,6 +930,92 @@ class _Run:
             "RepoRoutingHints": str(written.get("repo_routing_hints_markdown_path") or ""),
             "ManifestPath": str(written.get("manifest_path") or ""),
         }
+
+    # Around the batch, as ``Video Mangler.ps1`` does it for the Workbench.
+
+    def choose_whisper_device(self) -> None:
+        """``Test-PythonWhisper`` and ``Resolve-WhisperDevicePreference``: Whisper must be there, and Auto uses the
+        GPU when this Python's Whisper can. Only for a job that names a device (the Workbench's)."""
+
+        wanted = self.job.whisper_device
+        if not wanted:
+            return
+        try:
+            probe = self.helper("whisper-probe", {})
+        except HelperFailed as exc:
+            raise WorkflowError(f"{SPEECH_NOT_SET_UP} ({exc})") from exc
+        if not probe.get("whisper_import_ok"):
+            if probe.get("private_python", True):
+                raise WorkflowError(SPEECH_NOT_SET_UP)
+            raise WorkflowError(f"Python/openai-whisper not available via '{sys.executable}'. Install with: py -m "
+                                "pip install -U openai-whisper")
+        capable = bool(probe.get("torch_import_ok") and probe.get("cuda_available"))
+        if wanted == "GPU" and not capable:
+            raise WorkflowError(GPU_NOT_CAPABLE)
+        self.job.can_use_whisper_gpu = capable and wanted != "CPU"
+        label = {"CPU": "CPU forced", "GPU": "GPU forced"}.get(
+            wanted, "Auto (GPU preferred with CPU fallback)" if capable else "Auto (CPU fallback)")
+        self.log(f"Local Whisper path: {label}")
+        self.out(f"Local Whisper path:             {label}")
+
+    def whisper_runner(self) -> Any:
+        """Whisper as a program of its own, under the PowerShell version's plan, calibration and watchdog."""
+
+        if self.whisper is None:
+            from media_manglers.workflows import whisper_budget  # noqa: PLC0415 - only a real run needs it
+
+            def relay(record: dict[str, Any]) -> None:
+                self.say(record.pop("phase", "Transcription"), 1, str(record.pop("activity", "")),
+                         source_name=Path(self.current).name, **record)
+
+            def started(process: subprocess.Popen) -> None:
+                self.running.add(process)
+
+            def ended(process: subprocess.Popen) -> None:
+                self.running.discard(process)
+
+            self.whisper = whisper_budget.WhisperRunner(
+                helper=self.helper, log=self.log, tool=self.tool, scratch=_scratch_path, ffmpeg_exe=self.job.ffmpeg_exe,
+                heartbeat_seconds=int(self.job.heartbeat_seconds), relay=relay,
+                explicit_timeout_seconds=int(self.job.whisper_timeout_seconds),
+                checkpoint=lambda: self.checkpoint("transcription"), started=started, ended=ended)
+        return self.whisper
+
+    def summary(self, entries: list[dict[str, Any]], written: dict[str, Any], counts: dict[str, int],
+                problems: list[str], no_narration: list[str]) -> None:
+        """The summary the PowerShell version prints at the end; the page reads the recordings that need
+        attention from it."""
+
+        self.out("")
+        self.out("==== Codex Evidence Summary ====")
+        if problems:
+            self.out(f"Package INCOMPLETE: {len(problems)} of {len(entries)} recording(s) could not be used")
+            self.out("Recordings that need attention:")
+            for line in problems:
+                self.out(f"  - {line}")
+                self.log(f"Recording needs attention: {line}", "WARN")
+        else:
+            self.out("Package complete")
+        if no_narration:
+            self.out("Recordings with no narration, so nothing to report from them:")
+            for line in no_narration:
+                self.out(f"  - {line}")
+                self.log(f"Recording had no narration: {line}")
+        confidence = written.get("confidence_counts") or {}
+        quality = written.get("quality_summary") or {}
+        self.out(f"Transcripts completed: {counts['completed']}")
+        self.out(f"Transcripts skipped:   {counts['skipped']}")
+        self.out(f"Transcripts failed:    {counts['failed']}")
+        self.out(f"Suspicious transcripts: {int(quality.get('suspicious_source_count') or 0)}")
+        self.out(f"Candidate tickets:     {int(written.get('candidate_count') or 0)}")
+        self.out(f"All detected tickets:  {int(written.get('detected_candidate_count') or 0)}")
+        self.out(f"Indexed, not rendered: {int(written.get('unrendered_candidate_count') or 0)}")
+        self.out(f"Review-needed items:   {int(written.get('review_needed_count') or 0)}")
+        self.out(f"Visual follow-up:      {int(written.get('visual_followup_required_count') or 0)}")
+        self.out(f"Confidence counts:     explicit={int(confidence.get('explicit') or 0)}, "
+                 f"likely={int(confidence.get('likely') or 0)}, weak={int(confidence.get('weak') or 0)}")
+        self.out(f"Output:                {self.output_root}")
+        self.out(f"README_FOR_AI:    {written.get('readme_path') or ''}")
 
     # Transcription, one recording at a time.
 
@@ -869,9 +1095,11 @@ class _Run:
             state["index"] = int(selection.get("audioOrdinal", selection.get("audio_ordinal", state["index"])))
             state["confirmed"] = True
             state["confirmation"] = str(selection.get("confirmationSource") or "operator")
-        _remove(self.voice_work)
-        self.say("Transcription", 1, f"Transcribing {video.name}", source_id=logical, source_name=video.name,
-                 source_ordinal=number, source_total=total, source_completed=number - 1)
+        self.discard(self.voice_work)
+        self.out(f"[{number}/{total}] Codex evidence transcript: {video.name}")
+        self.say("Transcription", 1, f"Preparing operator narration for {video.name}", source_id=logical,
+                 source_name=video.name, completed=number - 1, total=total, source_completed=number - 1,
+                 source_total=total, progress_kind="work_units")
         self.current = str(video)
         kept: list[dict[str, Any]] = []
         detection: dict[str, Any] | None = None
@@ -883,7 +1111,7 @@ class _Run:
             for stale in (json_path, srt_path, txt_path, wav_path, flac_path,
                           *(self.transcripts / f"{physical}.transcript.{kind}.json"
                             for kind in ("quality", "raw", "vad", "track"))):
-                _remove(stale)
+                self.remove_or_stop(stale)
             if not state["streams"]:
                 raise WorkflowError("Codex evidence package mode could not transcribe this source because no audio "
                                     "streams were detected.")
@@ -903,7 +1131,7 @@ class _Run:
             if job.stop_after == "Package":
                 self.start_background_video(video, logical, state["index"])
             self.checkpoint("transcription")
-            self.transcriber({
+            request = {
                 "audio_path": str(wav_path), "output_dir": str(self.transcripts), "model_name": job.model_name,
                 "language_code": job.language_code, "ffmpeg_dir": str(Path(job.ffmpeg_exe).parent),
                 "prefer_gpu": bool(job.can_use_whisper_gpu), "task_name": "transcribe",
@@ -911,7 +1139,15 @@ class _Run:
                 "initial_prompt": self.prompt, "glossary_entries": [], "narration_speech_mode": job.speech_mode,
                 "progress_file": str(_scratch_path("media_manglers_whisper_progress", ".json")),
                 "heartbeat_interval_seconds": max(10, int(job.heartbeat_seconds)),
-            })
+                # Pause: Whisper waits at its next 30-second window while the Workbench says pause.
+                "run_control_path": job.run_control_path,
+            }
+            if self.transcriber is not None:
+                self.transcriber(request)
+            else:
+                self.whisper_runner().transcribe(request, source_duration=float(state["duration"] or 0))
+            # A skip pressed while Whisper finished is a skip of this recording, not a late one.
+            self.checkpoint("transcription")
             if not (json_path.exists() and srt_path.exists() and txt_path.exists()):
                 raise WorkflowError("Whisper completed but the expected transcript JSON/SRT/TXT triple was not found.")
             _write_text(self.transcripts / f"{physical}.transcript.track.json",
@@ -936,13 +1172,16 @@ class _Run:
                 state["status"], state["error_message"] = "operator_skipped", "Skipped by you."
                 self.stop_background(self.background.get(str(self.review_video_path(logical)).lower()))
                 self.remove_skipped_files(physical)
+                self.out(f"SKIPPED by you: {video.name}")
                 self.log(f"Skipped by you: '{video}'. Nothing from this recording goes into the package.")
             else:
                 state["status"], state["error_message"] = "failed", str(exc)
+                self.out(f"FAIL Codex evidence transcript {video}")
+                self.out(str(exc))
                 self.log(f"Codex evidence transcript failure for '{video}': {exc}", "ERROR")
         finally:
-            _remove(self.voice_work)
-            _remove(wav_path)
+            self.discard(self.voice_work)
+            self.discard(wav_path)
         index = state["index"]
         entry = {
             "source_id": logical, "physical_source_id": physical, "physical_source_id_shortened": shortened,
@@ -968,11 +1207,14 @@ class _Run:
             "narration_speech_mode": job.speech_mode, "duration_seconds": state["duration"],
             "status": state["status"], "error_message": state["error_message"],
         }
+        # Each recording's own outcome, in the PowerShell version's words, so the queue shows which ones were used.
+        # A usable recording is only "transcribed" here: its screenshots and clips come later.
         word = {"completed": "transcribed", "skipped": "transcribed", "no_narration": "no_narration",
                 "operator_skipped": "skipped"}.get(state["status"], "failed")
-        self.say("Transcription", 1, f"{video.name}: {word}", source_id=logical, source_name=video.name,
-                 source_ordinal=number, source_total=total, source_completed=number, source_state=word,
-                 source_terminal=True)
+        self.say("Transcription", 1, f"Transcription {state['status']}: {video.name}", source_id=logical,
+                 source_name=video.name, completed=number, total=total, source_completed=number, source_total=total,
+                 source_state=word, source_terminal=word != "transcribed", progress_kind="work_units",
+                 latest_artifact_path=str(json_path))
         return entry
 
     def choose_track(self, video: Path, physical: str, state: dict[str, Any]
@@ -1062,6 +1304,7 @@ class _Run:
             progress = _scratch_path("media_manglers_voice_progress", ".json")
             work = _scratch_path("media_manglers_voice_work")
             work.mkdir(parents=True, exist_ok=True)
+            self.out(f"  Listening to every audio track to find your voice: {video.name}")
             try:
                 detection = self.helper("voice-track-detect", {
                     "source_path": str(video), "ffmpeg_exe": job.ffmpeg_exe, "ffprobe_exe": job.ffprobe_exe,
@@ -1072,9 +1315,9 @@ class _Run:
             except HelperFailed as exc:
                 detection, error = None, str(exc)
             finally:
-                _remove(work)
-                _remove(progress)
-                _remove(Path(str(progress) + ".tmp"))
+                self.discard(work)
+                self.discard(progress)
+                self.discard(Path(str(progress) + ".tmp"))
             if detection is not None:
                 for track in detection.get("tracks") or []:
                     self.log(f"Voice detection Track {track.get('track_number')}: score={track.get('score')}; "
@@ -1101,8 +1344,11 @@ class _Run:
                 self.run_counts[ordinal] = self.run_counts.get(ordinal, 0) + 1
             state["confirmation"] = "operator" if known is not None and known.get("decided_by") == "confirmed" \
                 else f"automatic voice detection: {detection.get('explanation', '')}"
+            decided = str(detection.get("decided_by_text") or "").strip() or "auto-detected"
+            self.out(f"  Voice found on Track {ordinal + 1} ({decided}).")
         elif status == "no_narration_found":
             state["status"], state["error_message"] = "no_narration", str(detection.get("explanation") or "")
+            self.out(f"  No narration found in this recording: {state['error_message']}")
             raise _NoNarration()
         elif state["confirmed"] and not (
                 status == "uncertain" and detection.get("uncertain_reason") == "speech_on_busy_tracks"
@@ -1178,11 +1424,11 @@ class _Run:
                 except OSError as exc:
                     self.log(f"The audio voice detection kept for Track {ordinal + 1} could not be moved ({exc}); "
                              "reading the track from the recording instead.", "WARN")
-                    _remove(wav)
+                    self.remove_or_stop(wav)
             else:
                 self.log(f"The audio voice detection kept for Track {ordinal + 1} is not usable; reading the track "
                          "from the recording instead.", "WARN")
-            _remove(kept_path)
+            self.discard(kept_path)
         if wav.exists():
             return "SKIPPED_EXISTING"
         decode = wav.parent / f".{wav.name[: -len('.audio.wav')]}.audio-decode"
@@ -1195,11 +1441,11 @@ class _Run:
             if not wav.exists():
                 raise WorkflowError("The narration audio was not written.")
         except Exception:
-            _remove(decode)
-            _remove(wav)
+            self.discard(decode)
+            self.discard(wav)
             raise
         finally:
-            _remove(progress)
+            self.discard(progress)
         return "CREATED"
 
     def cross_check(self, video: Path, json_path: Path, detection: dict[str, Any] | None) -> None:
@@ -1231,16 +1477,16 @@ class _Run:
         if not wav.is_file():
             raise WorkflowError("Transcript source WAV was not found for lossless compaction.")
         temporary = Path(str(flac) + ".partial.flac")
-        _remove(temporary)
+        self.remove_or_stop(temporary)
         try:
             done = self.tool([self.job.ffmpeg_exe, "-y", "-i", str(wav), "-vn", "-c:a", "flac", "-compression_level",
                               "8", str(temporary)], "Transcript narration FLAC compaction")
             if done.returncode != 0 or not temporary.is_file():
                 raise WorkflowError("Transcript narration FLAC compaction failed.")
             _move(temporary, flac)
-            wav.unlink()
+            self.discard(wav)
         finally:
-            _remove(temporary)
+            self.discard(temporary)
 
     def remove_skipped_files(self, physical: str) -> None:
         """``Remove-MMSkippedRecordingFiles``: nothing of a skipped recording stays in the package."""
@@ -1248,13 +1494,37 @@ class _Run:
         names = [f"{physical}.transcript.{suffix}" for suffix in ("json", "srt", "txt")]
         names += [f"{physical}.transcript.{kind}.json" for kind in ("quality", "raw", "vad", "track")]
         names += [f"{physical}.voice.json"]
+        # Privacy: each one is removed or the run stops, naming the program that holds it.
         for name in names:
-            _remove(self.transcripts / name)
+            self.remove_or_stop(self.transcripts / name)
         for name in (f"{physical}.audio.wav", f"{physical}.audio.flac"):
-            _remove(self.audio / name)
+            self.remove_or_stop(self.audio / name)
         raw = self.output_root / "transcript" / "raw" / "sources"
         for suffix in ("json", "srt", "txt"):
-            _remove(raw / f"{physical}.transcript.{suffix}")
+            self.remove_or_stop(raw / f"{physical}.transcript.{suffix}")
+
+    def stop_for_late_skips(self, entries: list[dict[str, Any]]) -> None:
+        """A skip pressed after a recording's transcript was written, seen before anything is built from it or the
+        run ends. The PowerShell version leaves that recording out and builds the package from the rest; this version
+        cannot do that yet (round A1), so it removes everything of that recording and of the unbuilt package, then
+        stops with a plain message. A package is never delivered with a skipped recording in it."""
+
+        late = [entry for entry in entries
+                if entry["status"] != "operator_skipped" and self.skip_requested(entry["source_path"])]
+        if not late:
+            return
+        for entry in late:
+            self.stop_background(self.background.get(str(self.review_video_path(entry["source_id"])).lower()),
+                                 remove_finished=True)
+            self.remove_skipped_files(entry["physical_source_id"])
+            entry["status"], entry["error_message"] = "operator_skipped", "Skipped by you."
+            self.out(f"SKIPPED by you: {entry['source_filename']}")
+            self.log(f"Skipped by you after transcription: '{entry['source_path']}'. Its files were removed, and "
+                     "the run stops before writing the package.", "WARN")
+        self.remove_unbuilt_package()
+        self.write_stage(self.stage_manifest(entries))
+        raise WorkflowError(LATE_SKIP_STOP.format(
+            names=", ".join(f"‘{entry['source_filename']}’" for entry in late)))
 
     def remove_package_wavs(self) -> None:
         """``Remove-MMPackageWavFiles``: no working WAV or decode folder is left in the package."""
@@ -1262,10 +1532,10 @@ class _Run:
         removed = 0
         for item in sorted(self.audio.rglob("*"), key=lambda path: len(path.parts), reverse=True):
             if item.is_dir() and item.name.startswith(".") and item.name.endswith("-decode"):
-                _remove(item)
+                self.remove_or_stop(item)
                 removed += 1
             elif item.is_file() and item.suffix.lower() == ".wav":
-                _remove(item)
+                self.remove_or_stop(item)
                 removed += 1
         if removed:
             self.log(f"Removed {removed} working audio file(s) left in the package.", "WARN")
@@ -1276,15 +1546,15 @@ class _Run:
         keep = {"transcript", "audio", RUN_LOG, STAGE_MANIFEST}
         for item in self.output_root.iterdir():
             if item.name not in keep:
-                _remove(item)
+                self.remove_or_stop(item)
         transcript = self.output_root / "transcript"
         for item in transcript.iterdir() if transcript.is_dir() else []:
             if item.name not in {"sources", "raw"}:
-                _remove(item)
+                self.remove_or_stop(item)
         raw = transcript / "raw"
         for item in raw.iterdir() if raw.is_dir() else []:
             if item.name != "sources":
-                _remove(item)
+                self.remove_or_stop(item)
 
     # The stage manifest.
 
@@ -1411,7 +1681,7 @@ class _Run:
                 results += [_failed_frame(task, message, mode) for task in ordered]
                 done += len(ordered)
             finally:
-                _remove(progress)
+                self.discard(progress)
         self.current = outer
         return results
 
@@ -1423,9 +1693,11 @@ class _Run:
         for task in tasks:
             groups.setdefault(f"{_audio_input(task)}|{int(task.get('audio_stream_index') or 0)}", []).append(task)
         results: list[dict[str, Any]] = []
+        outer = self.current
         for batch in groups.values():
             first = batch[0]
             source, ordinal = _audio_input(first), int(first.get("audio_stream_index") or 0)
+            self.pause_point("audio snippets", str(first.get("source_path") or ""))
             if self.skip_requested(str(first.get("source_path") or "")):
                 results += [_skipped_artifact(task) for task in batch]
                 continue
@@ -1443,7 +1715,7 @@ class _Run:
                     lines.append(f"[src{index}]atrim=start={seconds_text(start)}:end={seconds_text(end)},"
                                  f"asetpts=PTS-STARTPTS[a{index}];")
                     Path(str(task["path"])).parent.mkdir(parents=True, exist_ok=True)
-                (work / "audio.filter").write_text(os.linesep.join(lines), encoding="utf-8", newline="")
+                _write_text(work / "audio.filter", "\n".join(lines))
                 arguments = [self.job.ffmpeg_exe, "-y", "-i", source, "-filter_complex_script",
                              str(work / "audio.filter")]
                 for index in range(len(batch)):
@@ -1462,7 +1734,8 @@ class _Run:
                          "WARN")
                 results += [self.one_snippet(task) for task in batch]
             finally:
-                _remove(work)
+                self.discard(work)
+        self.current = outer
         return results
 
     def one_snippet(self, task: dict[str, Any]) -> dict[str, Any]:
@@ -1514,10 +1787,12 @@ class _Run:
                 self.frame_tasks(plan["frame_tasks"])
             except Exception as exc:  # noqa: BLE001 - as the PowerShell version: written down, not fatal
                 self.log(f"Narration screenshots failed: {exc}", "WARN")
+        outer = self.current
         for number, clip in enumerate(plan.get("clip_tasks") or [], 1):
             self.clip(clip, number, len(plan["clip_tasks"]))
         for number, task in enumerate(videos, 1):
             self.review_video(task, number, len(videos))
+        self.current = outer
         try:
             return self.helper("narration-evidence-write", {"output_dir": str(self.output_root),
                                                             "plan_path": str(plan_path)})
@@ -1530,6 +1805,7 @@ class _Run:
 
         path = Path(str(clip["path"]))
         source = str(clip.get("source_path") or "")
+        self.pause_point("narration clips", source)
         if self.skip_requested(source):
             return {"path": str(path), "status": "failed", "error_message": "Skipped by you."}
         if _non_empty(path):
@@ -1556,7 +1832,7 @@ class _Run:
                 status = "created"
                 break
             message = f"ffmpeg exit code {done.returncode}"
-        _remove(temporary)
+        self.discard(temporary)
         if status != "created":
             self.log(f"Narration clip failed for {clip.get('source_id')} at {start}: {message}", "WARN")
         return {"path": str(path), "status": status, "error_message": message}
@@ -1566,13 +1842,14 @@ class _Run:
 
         path = Path(str(task["path"]))
         source = str(task.get("source_path") or "")
+        self.pause_point("review videos", source)
         if self.skip_requested(source):
             return {"path": str(path), "status": "failed", "error_message": "Skipped by you."}
         if _non_empty(path):
             return {"path": str(path), "status": "created", "error_message": ""}
         temporary = path.with_suffix(".partial.mp4")
         path.parent.mkdir(parents=True, exist_ok=True)
-        width = int(task.get("width") or 0) or 1920
+        width =int(task.get("width") or 0) or 1920
         timeout = max(1800, math.ceil(float(task.get("duration_seconds") or 0)) + 1800)
         attempts = review_video_arguments(source, _audio_map(task), width, str(temporary))
         self.say("Narration visuals", 4, f"Making the small review video of {Path(source).name}",
@@ -1595,10 +1872,10 @@ class _Run:
                 status = "created"
                 break
             message = f"ffmpeg exit code {done.returncode}"
-        _remove(temporary)
+        self.discard(temporary)
         if status != "created":
             self.log(f"Review video failed for {task.get('source_id')}: {message}", "WARN")
-            _remove(path)
+            self.discard(path)
         return {"path": str(path), "status": status, "error_message": message}
 
 
@@ -1723,23 +2000,52 @@ def _print_progress(record: dict[str, Any]) -> None:
     print("MM_PROGRESS_V1 " + json.dumps(record, ensure_ascii=False), flush=True)
 
 
+def _print_line(line: str) -> None:
+    print(line, flush=True)
+
+
+def partial_run_line(result: dict[str, Any]) -> str:
+    """The line the script prints after a package built without some recordings (it then ends with exit code 2):
+    the Workbench shows the run as partial and names those recordings."""
+
+    problems = [str(item) for item in result.get("ProblemRecordings") or []]
+    return (f"ERROR: {int(result.get('ProblemCount') or 0)} recording(s) could not be used; the package covers the "
+            f"rest. {'; '.join(problems)}")
+
+
 # --- Entry points -------------------------------------------------------------------------------------------------
 
 
 def run(job: Job | dict[str, Any], *, helper: Helper | None = None, transcriber: Transcriber | None = None,
-        progress: Progress | None = None, own_process: bool = False) -> dict[str, Any]:
-    """Run Find my bug reports. ``helper``, ``transcriber`` and ``progress`` stand in for the real helpers,
-    Whisper and the Workbench's progress lines in tests. ``own_process``: this program runs only this job, so
-    Pause may hold every program under it."""
+        progress: Progress | None = None, own_process: bool = False,
+        console: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Run Find my bug reports. ``helper``, ``transcriber``, ``progress`` and ``console`` stand in for the real
+    helpers, Whisper and the Workbench's lines in tests; without ``transcriber`` Whisper runs as a program of its
+    own under its time budget. ``own_process``: this program runs only this job, so Pause may hold every program
+    under it."""
 
     job = job if isinstance(job, Job) else Job.from_dict(job)
     job.check()
     helper = helper or call_helper
-    result = _Run(job, helper, transcriber or whisper_transcriber(helper), progress, own_process).run()
+    if job.low_priority:
+        from media_manglers.core import raw_bin_library  # noqa: PLC0415 - the app's one way to lower a program
+
+        # As the script's -LowPriority: below normal for the processor; the recordings are read at the usual speed.
+        raw_bin_library.below_normal_priority(disk=False)
+    result = _Run(job, helper, transcriber, progress, own_process, console).run()
     return {"schema_version": RESULT_SCHEMA_VERSION, **result}
 
 
 def run_from_request(payload: dict[str, Any]) -> dict[str, Any]:
-    """The ``find-bug-reports`` command: the job is the request's payload; progress goes to standard output."""
+    """The ``find-bug-reports`` command: the job is the request's payload; progress and the PowerShell version's
+    plain lines go to standard output, where the Workbench reads them. A run that stops says why on an ``ERROR:``
+    line, as the script does; the result file carries the same words."""
 
-    return run(Job.from_dict(payload), progress=_print_progress, own_process=True)
+    try:
+        result = run(Job.from_dict(payload), progress=_print_progress, own_process=True, console=_print_line)
+    except Exception as exc:  # noqa: BLE001 - said once, then the command ends as before
+        _print_line(f"ERROR: {exc}")
+        raise
+    if int(result.get("ProblemCount") or 0) > 0:
+        _print_line(partial_run_line(result))
+    return result

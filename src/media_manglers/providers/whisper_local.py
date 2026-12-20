@@ -271,6 +271,7 @@ def _run_transcription(
     keep_short_reactions: bool = False,
     report_work_units: bool = False,
     ffmpeg_exe: str = "",
+    run_control_path: str = "",
 ) -> tuple[dict[str, Any], str, bool, str]:
     import whisper
 
@@ -295,7 +296,8 @@ def _run_transcription(
                 {"requested_device": requested_device},
             )
         _log(f"[PY] Loading model '{model_name}' on device '{device_name}'...")
-        model = load_whisper_model(model_name, device_name)
+        model = hold_between_windows(load_whisper_model(model_name, device_name), run_control_path,
+                                     on_pause=lambda: _log("[PY] Paused by you; Whisper waits before its next window."))
         transcribing_message = f"Running Whisper {task_name} on {device_name}"
 
         def report_chunks(done: int, total: int) -> None:
@@ -640,6 +642,53 @@ def whisper_audio(path: str | os.PathLike[str], ffmpeg_exe: str = "") -> Any:
     return np.frombuffer(result.stdout, "<i2").flatten().astype(np.float32) / 32768.0
 
 
+PAUSE_LOOK_SECONDS = 0.5
+
+
+def pause_wanted(run_control_path: str) -> bool:
+    """Whether the Workbench's run-control file (``{"pause": ..., "skip": [...]}``) says pause."""
+
+    if not run_control_path:
+        return False
+    try:
+        data = json.loads(Path(run_control_path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and bool(data.get("pause"))
+
+
+def wait_while_paused(run_control_path: str, *, sleep: Callable[[float], None] | None = None,
+                      on_pause: Callable[[], None] | None = None) -> float:
+    """Wait while the run is paused; the seconds waited (0 when it is not paused)."""
+
+    waited = 0.0
+    if pause_wanted(run_control_path):
+        if on_pause is not None:
+            on_pause()
+        while pause_wanted(run_control_path):
+            (sleep or time.sleep)(PAUSE_LOOK_SECONDS)
+            waited += PAUSE_LOOK_SECONDS
+    return waited
+
+
+def hold_between_windows(model: Any, run_control_path: str, *,
+                         on_pause: Callable[[], None] | None = None) -> Any:
+    """Pause that works the same on every system (round A1): Whisper decodes a recording 30 seconds at a time, each
+    window through ``model.decode``, so while the Workbench says pause the next window waits and the PC is free
+    within one window. Programs that can be suspended (macOS and Linux, with psutil) are held at once as before."""
+
+    if not run_control_path:
+        return model
+    decode = model.decode
+
+    def decode_after_pause(*args: Any, **kwargs: Any) -> Any:
+        wait_while_paused(run_control_path, on_pause=on_pause)
+        return decode(*args, **kwargs)
+
+    model.decode = decode_after_pause
+    return model
+
+
 def pick_whisper_device(prefer_gpu: bool) -> str:
     """cuda when asked for and available, otherwise cpu."""
 
@@ -862,6 +911,7 @@ def transcribe_from_request(payload: dict[str, Any]) -> dict[str, Any]:
                 keep_short_reactions=keep_short_reactions,
                 report_work_units=progress_work_units,
                 ffmpeg_exe=ffmpeg_exe,
+                run_control_path=str(payload.get("run_control_path") or ""),
             )
         except Exception as exc:
             if whisper_fit.is_out_of_memory(exc) and not isinstance(exc, whisper_fit.WhisperOutOfMemory):

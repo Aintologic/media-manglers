@@ -894,9 +894,10 @@ def _say(options: ScanOptions, event: dict[str, Any]) -> None:
         options.report(event)
 
 
-def _below_normal_priority() -> None:
+def _below_normal_priority(disk: bool = True) -> None:
     """Run the scan at low priority, CPU and disk, so the PC stays usable (220). Child processes
-    (FFmpeg, Whisper) start below normal too."""
+    (FFmpeg, Whisper) start below normal too. ``disk=False`` lowers only the processor priority, as the script's
+    ``-LowPriority`` does (Find my bug reports, round A1)."""
 
     if sys.platform != "win32":
         try:
@@ -910,6 +911,8 @@ def _below_normal_priority() -> None:
         kernel = ctypes.windll.kernel32
         handle = kernel.GetCurrentProcess()
         kernel.SetPriorityClass(handle, 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+        if not disk:
+            return
         # Background mode lowers this process's disk priority as well: the scan's own reads of the
         # recordings drive. FFmpeg and Whisper still start below normal (they read only scratch).
         kernel.SetPriorityClass(handle, 0x00100000)  # PROCESS_MODE_BACKGROUND_BEGIN
