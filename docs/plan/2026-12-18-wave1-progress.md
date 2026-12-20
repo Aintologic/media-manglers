@@ -48,10 +48,16 @@ all 88 new tests pass. The failures left need Windows or PowerShell and failed b
    - Windows run, 20 December: both versions make the same package on Windows PowerShell 5.1; the 148 differences
      from the reference are the comparison tool's (path separators, recording size). See
      `2026-12-20-windows-comparison.md`.
+   - Windows connected, 20 December (round A1, branch `claude/mm-a1-windows-connect`): the Workbench runs the
+     Python version on Windows, with the PowerShell version as a backup for Continue, Full Review transcript reuse
+     and a setting in Advanced. The job carries the script's steps around the batch, partial runs, Stop and Pause
+     work, and file steps wait for a brief hold. See `2026-12-20-a1-windows-connect.md`. macOS and Linux follow
+     later, on the same code.
 2. **What the Python version refuses for now:** Continue (`EvidenceResumeRoot`), Full Review's transcript reuse, and
    a skip pressed after a recording's transcription. Each needs its own reference run.
 3. **Whisper timing.** The PowerShell version plans a time budget for Whisper (`whisper-plan`, calibration) and
    stops a run that overruns it. The Python version calls Whisper with no budget yet.
+   - Ported in round A1 (`whisper_budget.py`), with the same messages; see `2026-12-20-a1-windows-connect.md`.
 4. **Review Media Inbox** (the second workflow): not started. Freeze a reference run first, as for Workflow 3.
 5. **S items still open on the ticket path:** A2 (PowerShell row in Dependencies), E2 (finding other Pythons
    without the `py` launcher), I3 (the Linux package must carry the Qt window libraries).
