@@ -42,8 +42,12 @@ all 88 new tests pass. The failures left need Windows or PowerShell and failed b
 1. **Run Find my bug reports from the Workbench on macOS and Linux.** `bug_reports.py::build_command` still builds
    a PowerShell command. The Python job needs the script's own steps around the batch as well: the Whisper probe and
    GPU choice, the spelling words, the run metadata (target project, application version and the rest), the output
-   folder, and exit code 2 when a recording gave no transcript. Windows keeps PowerShell until a Windows run of the
-   reference matches too.
+   folder. Exit code 2 when a recording gave no transcript is already there (`cli.py` returns 2 for
+   `find-bug-reports` when `ProblemCount` is above 0); what is left is checking that the Workbench handles it as it
+   does the PowerShell run's. Windows keeps PowerShell until a Windows run of the reference matches too.
+   - Windows run, 20 December: both versions make the same package on Windows PowerShell 5.1; the 148 differences
+     from the reference are the comparison tool's (path separators, recording size). See
+     `2026-12-20-windows-comparison.md`.
 2. **What the Python version refuses for now:** Continue (`EvidenceResumeRoot`), Full Review's transcript reuse, and
    a skip pressed after a recording's transcription. Each needs its own reference run.
 3. **Whisper timing.** The PowerShell version plans a time budget for Whisper (`whisper-plan`, calibration) and
