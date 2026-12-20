@@ -235,7 +235,19 @@ _VOLATILE_KEYS = {
     "size_bytes", "source_size_bytes", "file_size_bytes", "modified_utc", "source_modified_utc", "generated_at",
     "signature_sha1", "path_hash_or_safe_id", "sha256", "sha1", "elapsed_seconds", "duration_ms", "bytes",
     "application_version", "app_version", "created_at", "updated_at", "started_at", "finished_at", "written_at",
+    # The recording's size: FFmpeg 8.1 writes the same synthetic recording 16,732 bytes larger than FFmpeg 6.1.
+    "source_size",
 }
+# A placeholder and the rest of its path, up to a character no path in a package contains (a recording's id is
+# already its stand-in, ``a-session-<id>``, by then).
+_PLACEHOLDER_PATH = re.compile(r"(<PACKAGE>|<RECORDINGS>|<RUN>)((?:[^\s\"'<>|*?]|<id>|<time>)*)")
+
+
+def _forward_slashes(text: str) -> str:
+    """The part of each path after its placeholder written with ``/``, as the file places already are: Windows
+    writes ``<RECORDINGS>\\a-session.mkv`` (or doubled, in escaped text), Linux ``<RECORDINGS>/a-session.mkv``."""
+
+    return _PLACEHOLDER_PATH.sub(lambda m: m.group(1) + m.group(2).replace("\\\\", "/").replace("\\", "/"), text)
 
 
 def _source_ids(package: Path) -> dict[str, str]:
@@ -268,7 +280,7 @@ def _replacer(package: Path, recordings: Path, run: Path) -> Callable[[str], str
         for value in sorted(ids, key=len, reverse=True):
             text = text.replace(value, ids[value])
         text = _TIME.sub("<time>", text)
-        return text
+        return _forward_slashes(text)
 
     return replace
 
@@ -318,9 +330,25 @@ def summarise(package: Path, recordings: Path, run: Path | None = None) -> dict[
     return {"schema_version": 1, "workflow": "find-my-bug-reports", "files": files}
 
 
+def _comparable(value: Any, key: str = "") -> Any:
+    """A summary as ``differences`` compares it: what varies, and the slashes after a placeholder, the same on both
+    sides. A summary frozen before a key was known to vary still matches without being frozen again."""
+
+    if key in _VOLATILE_KEYS and value not in (None, "", 0):
+        return "<varies>"
+    if isinstance(value, dict):
+        return {k: _comparable(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_comparable(item, key) for item in value]
+    if isinstance(value, str):
+        return _forward_slashes(value)
+    return value
+
+
 def differences(expected: dict[str, Any], actual: dict[str, Any], limit: int = 200) -> list[str]:
     """Every place two summaries differ, one line each (at most ``limit``)."""
 
+    expected, actual = _comparable(expected), _comparable(actual)
     found: list[str] = []
 
     def walk(left: Any, right: Any, where: str) -> None:
