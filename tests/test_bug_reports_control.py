@@ -94,15 +94,18 @@ class BugReportsControlTests(unittest.TestCase):
         ]
         page.start()
         self._wait_for_results(page)
-        argv = base.ScriptedBackend.instances[-1].argv
-        self.assertEqual(Path(argv[argv.index("-RunControlPath") + 1]), page.run_folder / "run-control.json")
-        self.assertIn("-LowPriority", argv)
+        # Round A1: the new version runs by default and is given the same control file and priority.
+        job = base.ScriptedBackend.instances[-1].job
+        self.assertEqual(Path(job["run_control_path"]), page.run_folder / "run-control.json")
+        self.assertTrue(job["low_priority"])
         self.assertEqual(page.rows[0].state, ROW_SKIPPED)
         self.assertIn("a.mkv: skipped by you", page.results_detail.text())
 
     def test_stopped_run_continues_into_the_same_package(self) -> None:
         window = self._window()
         window.runner_factory = StoppedBackend
+        # Round A1: Continue is the previous version's: its stopped package is continued by it.
+        window.app_settings["bug_reports_use_previous_version"] = True
         page = window.bug_reports_page
         page.add_recordings([self.recordings / "a.mkv", self.recordings / "b.mkv"])
         page.start()
@@ -117,10 +120,14 @@ class BugReportsControlTests(unittest.TestCase):
         self.assertNotIn("bug_report_stopped_run", window.app_settings)
 
         window.runner_factory = base.ScriptedBackend
+        # With the setting off again, Continue still runs the previous version, and the page says why.
+        window.app_settings["bug_reports_use_previous_version"] = False
         page.start()
         self._wait_for_results(page)
         argv = base.ScriptedBackend.instances[-1].argv
         self.assertEqual(Path(argv[argv.index("-OutputFolder") + 1]), first_folder)
+        self.assertIn("previous version", page.engine_notice.text())
+        self.assertIn("continues a stopped package", page.engine_notice.text())
         self.assertIsNone(window.records.stopped_bug_run())
         self.assertIsNone(page.continue_folder)
 

@@ -36,6 +36,9 @@ class ContinueTests(unittest.TestCase):
     def _stop_a_run(self, *, track_for_b: int | None = None):
         window = self._window()
         window.runner_factory = control.StoppedBackend
+        # Round A1: Continue is the previous version's, so the stopped run is one of its runs. After a restart
+        # the setting is off again, and Continue still runs the previous version into the same folder.
+        window.app_settings["bug_reports_use_previous_version"] = True
         page = window.bug_reports_page
         page.add_recordings([self.recordings / "a.mkv", self.recordings / "b.mkv"])
         if track_for_b:

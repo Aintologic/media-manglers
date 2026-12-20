@@ -73,7 +73,7 @@ from .track_roles import SETTING_KEY as TRACK_ROLES_SETTING_KEY
 from media_manglers.core.recording_records import Records, import_legacy_settings
 from media_manglers.core.user_folders import recordings_drive_problem, set_recordings_folders, temporary_folder_problem
 
-from . import __version__, run_outcomes
+from . import __version__, bug_reports_backend, run_outcomes
 from .audio_detection import (
     LayoutConfirmationStore,
     SAFE_CONFIDENCE_THRESHOLD,
@@ -9247,6 +9247,12 @@ class WorkbenchWindow(QMainWindow):
             "temp_folder", self.settings_temp_folder, "Temporary files folder"))
         form.addRow("Cleanup retention days", self.settings_retention)
         form.addRow("", cleanup)
+        # Round A1: Find my bug reports runs its new version; this switches back to the previous one.
+        self.settings_bug_reports_previous = QCheckBox(bug_reports_backend.SETTING_LABEL)
+        self.settings_bug_reports_previous.setObjectName("settingsBugReportsPreviousVersion")
+        self.settings_bug_reports_previous.setToolTip(bug_reports_backend.SETTING_TOOLTIP)
+        self.settings_bug_reports_previous.setChecked(bug_reports_backend.setting_on(self.app_settings))
+        form.addRow("Find my bug reports", self.settings_bug_reports_previous)
         return panel
 
     def _settings_folder_row(self, key: str, edit: QLineEdit, title: str) -> QWidget:
@@ -9275,6 +9281,8 @@ class WorkbenchWindow(QMainWindow):
         self.settings_open_output.setChecked(bool(self.app_settings.get("open_output_in_explorer")))
         self.settings_restore_geometry.setChecked(bool(self.app_settings.get("restore_window_geometry", True)))
         self.settings_debug_mode.setChecked(bool(self.app_settings.get("debug_mode", True)))
+        if hasattr(self, "settings_bug_reports_previous"):
+            self.settings_bug_reports_previous.setChecked(bug_reports_backend.setting_on(self.app_settings))
         self.settings_track_roles.load(self.app_settings)
         self.settings_spelling_words.load(self.app_settings)
         if hasattr(self, "video_player_settings"):
@@ -9337,6 +9345,8 @@ class WorkbenchWindow(QMainWindow):
                 "log_folder": self.settings_log_folder.text().strip(),
                 "temp_folder": self.settings_temp_folder.text().strip(),
                 "cleanup_retention_days": self.settings_retention.value(),
+                # Round A1: the previous version of Find my bug reports, only when asked for.
+                bug_reports_backend.SETTING_KEY: self.settings_bug_reports_previous.isChecked(),
                 # 196: Auto / Narration / Never narration per track.
                 **self.settings_track_roles.values(),
                 # 201: the words to spell right.

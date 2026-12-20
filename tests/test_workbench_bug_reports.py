@@ -60,8 +60,18 @@ def _resources() -> RuntimeResources:
     )
 
 
+def job_of(argv: list[str]) -> dict | None:
+    """Round A1: the job a ``find-bug-reports`` command (the new version) was given; None for Video Mangler.ps1."""
+
+    if "--request-file" not in argv:
+        return None
+    request = Path(argv[argv.index("--request-file") + 1])
+    return json.loads(request.read_text(encoding="utf-8"))["payload"]
+
+
 class ScriptedBackend:
-    """Stands in for Video Mangler.ps1: writes a package and prints its log."""
+    """Stands in for either version of Find my bug reports (Video Mangler.ps1, or since round A1 the Python
+    ``find-bug-reports`` command): writes a package and prints its log."""
 
     instances: list["ScriptedBackend"] = []
     write_package = True
@@ -71,6 +81,7 @@ class ScriptedBackend:
 
     def __init__(self) -> None:
         self.argv: list[str] = []
+        self.job: dict | None = None
         ScriptedBackend.instances.append(self)
 
     def cancel(self) -> None:
@@ -78,7 +89,9 @@ class ScriptedBackend:
 
     def run(self, command, on_log=None, *, cwd=None) -> RunnerResult:
         self.argv = list(command.argv)
-        output = Path(self.argv[self.argv.index("-OutputFolder") + 1])
+        self.job = job_of(self.argv)
+        output = Path(self.job["output_folder"] if self.job is not None
+                      else self.argv[self.argv.index("-OutputFolder") + 1])
         if self.write_package:
             package = output / "codex-evidence-package"
             shutil.copytree(FIXTURE_PACKAGE, package)
@@ -240,13 +253,16 @@ class BugReportsPageTests(unittest.TestCase):
         page.start()
         self._wait_for_results(page)
 
-        argv = ScriptedBackend.instances[-1].argv
-        self.assertIn("-CodexEvidencePackage", argv)
-        input_path = Path(argv[argv.index("-InputPath") + 1])
+        # Round A1: the new version runs by default; its job carries what the script's command line carried.
+        backend = ScriptedBackend.instances[-1]
+        self.assertIn("find-bug-reports", backend.argv)
+        self.assertNotIn("-CodexEvidencePackage", backend.argv)
+        input_path = Path(backend.job["input_path"])
         self.assertEqual(input_path.suffix, ".mmlist")
         self.assertIn(str(self.recordings / "a.mkv"), input_path.read_text(encoding="utf-8"))
-        self.assertEqual(argv[argv.index("-EvidenceHandoffMode") + 1], "Local")
-        self.assertNotIn("-EvidenceAudioStreamSelectionConfirmed", argv)
+        self.assertEqual(backend.job["handoff_mode"], "Local")
+        self.assertFalse(backend.job["audio_stream_selection_confirmed"])
+        self.assertEqual(page.engine_notice.text(), "This run uses the new version of Find my bug reports.")
 
         self.assertEqual(page.stack.currentIndex(), 2)
         self.assertIn("1 of 2 recordings had narration; 1 had none", page.results_headline.text())
@@ -311,8 +327,7 @@ class BugReportsPageTests(unittest.TestCase):
         page.start()
         self.app.processEvents()
         self._wait_for_results(page)
-        argv = ScriptedBackend.instances[-1].argv
-        self.assertEqual(argv[argv.index("-EvidenceTrackRoles") + 1], "2=narration,3=never,5=never,6=never")
+        self.assertEqual(ScriptedBackend.instances[-1].job["track_roles"], "2=narration,3=never,5=never,6=never")
         cells = [page.working_table.item(row, 1).text() for row in range(page.working_table.rowCount())]
         self.assertEqual(cells, ["Track 2 (from track name)", "Track 2 (from your setting)"])
         self.assertIn("a.mkv: your voice was on Track 2 (from track name).", page.results_detail.text())
@@ -329,6 +344,8 @@ class BugReportsPageTests(unittest.TestCase):
         page.start()
         self._wait_for_results(page)
         self.assertNotIn("-EvidenceTrackRoles", ScriptedBackend.instances[-1].argv)
+        # Round A1: the new version's job says the same, with no track roles at all.
+        self.assertEqual(ScriptedBackend.instances[-1].job["track_roles"], "")
 
     def test_run_shows_on_progress_history_and_log_like_any_review(self) -> None:
         window = self._window()

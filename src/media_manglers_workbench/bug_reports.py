@@ -65,6 +65,7 @@ from media_manglers.core.recording_records import (
 )
 
 from . import run_status
+from . import bug_reports_backend
 from .command_builder import CommandSpec, build_workflow_command
 from .evidence import load_evidence_package
 from .metadata import WORKFLOW_CODEX_EVIDENCE
@@ -601,6 +602,8 @@ class BugReportsPage(QWidget):
         # finished transcripts, voice-track picks, screenshots and clips are reused.
         self.continue_folder: Path | None = None
         self._last_run_id = ""
+        # Round A1: which version runs this job, chosen once before it starts and never changed after a failure.
+        self.backend: bug_reports_backend.BackendChoice | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -621,6 +624,13 @@ class BugReportsPage(QWidget):
         self.whisper_notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.whisper_notice.setVisible(False)
         layout.addWidget(self.whisper_notice)
+        # Round A1: which version of Find my bug reports this run uses, and why, in plain words.
+        self.engine_notice = QLabel()
+        self.engine_notice.setObjectName("bugReportsEngineNotice")
+        self.engine_notice.setProperty("muted", True)
+        self.engine_notice.setWordWrap(True)
+        self.engine_notice.setVisible(False)
+        layout.addWidget(self.engine_notice)
 
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
@@ -1480,10 +1490,18 @@ class BugReportsPage(QWidget):
         return folder
 
     def build_command(self) -> CommandSpec:
+        """The command for this run: the new (Python) version, or the previous one when the job needs what only
+        it can do or the user asked for it in Settings. Chosen here, once, before anything starts."""
+
         resources = self.host.resources
-        if not resources.script_path:
-            raise ValueError("The Video Mangler.ps1 backend could not be located.")
         assert self.run_folder is not None
+        continuing = self.continue_folder is not None and self.run_folder == self.continue_folder
+        choice = bug_reports_backend.choose_backend(self.host.app_settings,
+                                                    continue_folder=self.run_folder if continuing else None)
+        if choice.refusal:
+            raise ValueError(choice.refusal)
+        if choice.engine == bug_reports_backend.POWERSHELL and not resources.script_path:
+            raise ValueError("The Video Mangler.ps1 backend could not be located.")
         settings = build_bug_report_settings(
             self.host.app_settings,
             self.rows,
@@ -1499,7 +1517,14 @@ class BugReportsPage(QWidget):
         settings["deno_path"] = getattr(resources, "deno_exe", "")
         # 114/115: skip/pause requests reach the backend through this file.
         settings["run_control_path"] = str(self.run_folder / "run-control.json")
+        settings["bug_reports_engine"] = choice.engine
         self.run_settings = settings
+        self.backend = choice
+        if choice.engine == bug_reports_backend.PYTHON:
+            job = bug_reports_backend.python_job(settings, ffmpeg_exe=str(resources.ffmpeg_exe or ""),
+                                                 ffprobe_exe=str(resources.ffprobe_exe or ""),
+                                                 config=bug_reports_backend.user_config())
+            return bug_reports_backend.python_command(resources, self.run_folder, job)
         return build_workflow_command(
             settings,
             workflow=WORKFLOW_CODEX_EVIDENCE,
@@ -1594,6 +1619,7 @@ class BugReportsPage(QWidget):
         self.running = True
         self.continue_folder = None
         self._remember_stopped_run(None)
+        self._show_engine_notice()
         for row in self.rows:
             row.state = ROW_WAITING
             row.voice_track = row.track_override
@@ -1613,6 +1639,14 @@ class BugReportsPage(QWidget):
         self.elapsed_timer.start()
         self._refresh_choose_state()
         return Outcome.quiet()
+
+    def _show_engine_notice(self) -> None:
+        choice = self.backend
+        self.engine_notice.setText(choice.notice if choice is not None else "")
+        self.engine_notice.setVisible(choice is not None)
+
+    def _ran_python(self) -> bool:
+        return self.backend is not None and self.backend.engine == bug_reports_backend.PYTHON
 
     def cancel(self) -> None:
         if self.running:
@@ -1730,6 +1764,14 @@ class BugReportsPage(QWidget):
             if _path_key(path) not in excluded and path.is_file():
                 override = tracks.get(str(value)) if isinstance(tracks, dict) else None
                 rows.append(self._row_with_answer(RecordingRow(path=path, track_override=int(override) if override else None)))
+        if bug_reports_backend.package_engine(folder) == bug_reports_backend.PYTHON:
+            # Round A1: the previous version never writes into a package the new one made, and the new one
+            # cannot continue one yet, so a stopped package of the new version is not offered for Continue.
+            try:
+                set_stopped_run(lists, None)
+            except OSError:
+                pass
+            return
         if rows:
             self.rows = rows
             self.continue_folder = folder
@@ -1746,8 +1788,14 @@ class BugReportsPage(QWidget):
         for row in self.rows:
             if not (keep_failed_note and row.state == ROW_FAILED):
                 row.state = ROW_WAITING
-        self.continue_folder = self.run_folder
-        self._remember_stopped_run(self.run_folder)
+        if self._ran_python():
+            # Round A1: the new version cannot continue a package yet, and the previous version never writes into
+            # one the new version made, so the next run starts a new package; this one stays where it is.
+            self.continue_folder = None
+            self._remember_stopped_run(None)
+        else:
+            self.continue_folder = self.run_folder
+            self._remember_stopped_run(self.run_folder)
         self._render_choose_table()
         self.stack.setCurrentIndex(0)
         self._refresh_choose_state()
@@ -1756,6 +1804,12 @@ class BugReportsPage(QWidget):
         if self.run_folder is None:
             return
         self._enter_continue_mode(keep_failed_note=True)
+        if self.continue_folder is None:
+            self.status_sentence.setText(
+                "Right-click a recording marked Could not be used, choose its microphone track, then press Find bug "
+                "reports. This makes a new package; the new version cannot add to the last one yet."
+            )
+            return
         self.status_sentence.setText(
             "Right-click a recording marked Could not be used, choose its microphone track, then press Continue."
         )
@@ -1870,7 +1924,13 @@ class BugReportsPage(QWidget):
         self.skip_button.setEnabled(False)
         if result.status == "cancelled":
             self._record_outcomes(result, finished_rows, cancelled=True)
-            if self.run_folder is not None and self.run_folder.is_dir():
+            if self.run_folder is not None and self.run_folder.is_dir() and self._ran_python():
+                self._enter_continue_mode(keep_failed_note=True)
+                self.status_sentence.setText(
+                    "Stopped. Nothing was sent anywhere. The new version cannot continue a stopped package yet, so "
+                    "press Find bug reports to start a new package with these recordings."
+                )
+            elif self.run_folder is not None and self.run_folder.is_dir():
                 self._enter_continue_mode(keep_failed_note=True)
                 self.status_sentence.setText(
                     "Stopped. Nothing was sent anywhere. Press Continue to pick up where it stopped, "

@@ -238,8 +238,8 @@ class SettingsPageTests(unittest.TestCase):
         while page.running and time.monotonic() < deadline:
             self.app.processEvents()
             QTest.qWait(10)
-        argv = ScriptedBackend.instances[-1].argv
-        value = argv[argv.index("-EvidenceTranscriptionGlossaryEntries") + 1]
+        # Round A1: the new version runs by default; its job carries the words as the script's argument did.
+        (value,) = ScriptedBackend.instances[-1].job["transcription_glossary_entries"]
         self.assertEqual(
             whisper_hint(value),
             "Preferred terminology: Brooklands, iRacing, SimHub, Crew Chief, Turn Ten",
