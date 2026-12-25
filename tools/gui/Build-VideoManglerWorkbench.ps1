@@ -28,20 +28,11 @@ $targetRoot = Join-Path $distRoot "VideoManglerWorkbench"
 $targetExe = Join-Path $targetRoot "VideoManglerWorkbench.exe"
 $entryExe = Join-Path $targetRoot "video_mangler_workbench_entry.exe"
 $specPath = Join-Path $PSScriptRoot "pysidedeploy.spec"
-$buildSpecPath = Join-Path $PSScriptRoot "pysidedeploy.build.spec"
 $pyInstallerSpecPath = Join-Path $PSScriptRoot "VideoManglerWorkbench.pyinstaller.spec"
 $pyInstallerVersionPath = Join-Path $PSScriptRoot "VideoManglerWorkbench.version.txt"
 $pyInstallerWorkRoot = Join-Path $BuildRoot "pyinstaller-work"
 $manifestPath = Join-Path $PSScriptRoot "VideoManglerWorkbench.manifest"
-$venvRoot = Join-Path $BuildRoot "venv"
-$venvPython = Join-Path $venvRoot "Scripts\python.exe"
-$python312Version = "3.12.10"
-$python312Root = Join-Path $BuildRoot "python-$python312Version-embed-amd64"
-$python312Exe = Join-Path $python312Root "python.exe"
-$python312Archive = Join-Path $BuildRoot "python-$python312Version-embed-amd64.zip"
-$python312Url = "https://www.python.org/ftp/python/$python312Version/python-$python312Version-embed-amd64.zip"
-$python312Md5 = "FE8EF205F2E9C3BA44D0CF9954E1ABD3"
-$pipZipapp = Join-Path $BuildRoot "pip.pyz"
+$checkedTools = Join-Path $repoRoot "tools\installer\Build-CheckedTools.ps1"
 $buildIdentityPath = Join-Path $BuildRoot "workbench-build-identity.json"
 
 function Assert-PathWithin {
@@ -213,7 +204,7 @@ function Repair-AndAssertPackagedQtRuntimeIntegrity {
         [Parameter(Mandatory)] [string]$PackageRoot
     )
 
-    $sitePackages = (& $BuildPython -c "from pathlib import Path; import PySide6; print(Path(PySide6.__file__).parent.parent)").Trim()
+    $sitePackages = (& $BuildPython -I -c "from pathlib import Path; import PySide6; print(Path(PySide6.__file__).parent.parent)").Trim()
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sitePackages -PathType Container)) {
         throw "The build runtime's site-packages folder could not be resolved for the packaged Qt integrity gate."
     }
@@ -310,6 +301,7 @@ foreach ($required in @(
     $pyInstallerSpecPath,
     $pyInstallerVersionPath,
     $manifestPath,
+    $checkedTools,
     (Join-Path $repoRoot "Video Mangler.ps1"),
     (Join-Path $repoRoot "assets\Video Mangler.ico")
 )) {
@@ -320,8 +312,6 @@ foreach ($required in @(
 
 Assert-PathWithin -Path $officialOutput -Root $distRoot
 Assert-PathWithin -Path $targetRoot -Root $distRoot
-Assert-PathWithin -Path $venvRoot -Root $BuildRoot
-Assert-PathWithin -Path $python312Root -Root $BuildRoot
 Assert-PathWithin -Path $pyInstallerWorkRoot -Root $BuildRoot
 
 if ($Engine -eq "PySideDeploy" -and -not $AllowNuitkaBuild -and -not $DryRun) {
@@ -337,161 +327,38 @@ if ($Clean) {
     Remove-VerifiedPath -Path $officialOutput -Root $distRoot
     Remove-VerifiedPath -Path $targetRoot -Root $distRoot
     Remove-VerifiedPath -Path (Join-Path $PSScriptRoot "deployment") -Root $PSScriptRoot
-    Remove-VerifiedPath -Path $venvRoot -Root $BuildRoot
-    Remove-VerifiedPath -Path $python312Root -Root $BuildRoot
     Remove-VerifiedPath -Path $pyInstallerWorkRoot -Root $BuildRoot
 }
 
 New-Item -ItemType Directory -Path $BuildRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 
-$buildPython = $venvPython
-$buildEnvironmentLabel = $venvRoot
-if ($UsePython312BuildRuntime) {
-    if (-not $AllowToolDownloads -and -not (Test-Path -LiteralPath $python312Exe -PathType Leaf)) {
-        throw "The local Python 3.12 build runtime is missing. Re-run with -AllowToolDownloads to explicitly download the Python.org embeddable package."
+# Every build tool (Python, pip and each package) is checked against the approved list, tools\installer\build-tools.lock.json,
+# before any of it runs, whether it is fetched now or was left by an earlier build. Anything else stops the build here.
+$toolRoute = if ($UsePython312BuildRuntime) { "Python312" } else { "Venv" }
+$tools = & $checkedTools -BuildRoot $BuildRoot -Route $toolRoute -Engine $Engine -Clean:$Clean -Install:($InstallBuildDependencies -and -not $DryRun) -AllowToolDownloads:$AllowToolDownloads
+$buildPython = $tools.Python
+if (-not $tools.Ready) {
+    if (-not $DryRun) {
+        throw "$($tools.Message) Re-run with -InstallBuildDependencies -AllowToolDownloads to fetch and check them, into $($tools.Folder)."
     }
-    if (-not (Test-Path -LiteralPath $python312Exe -PathType Leaf)) {
-        Write-Host "Downloading Python.org $python312Version embeddable build to $python312Archive" -ForegroundColor Yellow
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri $python312Url -OutFile $python312Archive
-        $actualMd5 = (Get-FileHash -LiteralPath $python312Archive -Algorithm MD5).Hash
-        if ($actualMd5 -ne $python312Md5) {
-            throw "Python 3.12 embeddable archive checksum mismatch. Expected $python312Md5, got $actualMd5."
-        }
-        New-Item -ItemType Directory -Path $python312Root -Force | Out-Null
-        Expand-Archive -LiteralPath $python312Archive -DestinationPath $python312Root -Force
-        $pthFile = Get-ChildItem -LiteralPath $python312Root -Filter "python312._pth" -File | Select-Object -First 1
-        if (-not $pthFile) {
-            throw "The Python 3.12 embeddable path configuration was not found."
-        }
-        $pthLines = @([System.IO.File]::ReadAllLines($pthFile.FullName))
-        $pthLines = @($pthLines | ForEach-Object { if ($_ -eq "#import site") { "import site" } else { $_ } })
-        if ($pthLines -notcontains (Join-Path $repoRoot "src")) {
-            $pthLines += (Join-Path $repoRoot "src")
-        }
-        [System.IO.File]::WriteAllLines($pthFile.FullName, $pthLines, [System.Text.UTF8Encoding]::new($false))
-    }
-    $buildPython = $python312Exe
-    $buildEnvironmentLabel = $python312Root
-}
-elseif (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
-    $launcher = Get-Command py.exe, py, python.exe, python -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $launcher) {
-        throw "Python was not found. Install a supported Python runtime before building the Workbench."
-    }
-    Write-Host "Creating an isolated build environment under $venvRoot" -ForegroundColor Cyan
-    & $launcher.Source -m venv --system-site-packages $venvRoot
-    if ($LASTEXITCODE -ne 0) {
-        throw "Could not create the Workbench build environment."
-    }
-}
-
-$pysideReady = $true
-try {
-    & $buildPython -c "from PySide6 import QtCore; print(QtCore.__version__)" 2>$null | Out-Null
-    $pysideReady = $LASTEXITCODE -eq 0
-}
-catch {
-    $pysideReady = $false
-}
-
-$packagerReady = $true
-if ($Engine -eq "PyInstaller") {
-    try {
-        & $buildPython -c "import PyInstaller; print(PyInstaller.__version__)" 2>$null | Out-Null
-        $packagerReady = $LASTEXITCODE -eq 0
-    }
-    catch {
-        $packagerReady = $false
-    }
-}
-else {
-    try {
-        & $buildPython -c "import nuitka, ordered_set, zstandard" 2>$null | Out-Null
-        $packagerReady = $LASTEXITCODE -eq 0
-    }
-    catch {
-        $packagerReady = $false
-    }
-}
-
-if (-not $pysideReady -or -not $packagerReady) {
-    $dependencyDescription = if ($Engine -eq "PyInstaller") {
-        "PySide6 6.11.1 and PyInstaller 6.21.0"
-    }
-    else {
-        "PySide6 6.11.1, Nuitka 4.0, ordered-set, and zstandard"
-    }
-    if ($DryRun) {
-        Write-Host "Dry run: $dependencyDescription would be required in $buildEnvironmentLabel." -ForegroundColor Yellow
-    }
-    elseif (-not $InstallBuildDependencies) {
-        throw "Deployment dependencies are missing. Re-run with -InstallBuildDependencies to install $dependencyDescription into $buildEnvironmentLabel."
-    }
-    else {
-        Write-Host "Installing declared build-only dependencies into ${buildEnvironmentLabel}: $dependencyDescription" -ForegroundColor Yellow
-        if ($UsePython312BuildRuntime -and -not (Test-Path -LiteralPath $pipZipapp -PathType Leaf)) {
-            if (-not $AllowToolDownloads) {
-                throw "pip.pyz is missing. Re-run with -AllowToolDownloads to obtain it from bootstrap.pypa.io."
-            }
-            Invoke-WebRequest -UseBasicParsing -Uri "https://bootstrap.pypa.io/pip/pip.pyz" -OutFile $pipZipapp
-        }
-        if ($UsePython312BuildRuntime) {
-            $sitePackages = Join-Path $python312Root "Lib\site-packages"
-            New-Item -ItemType Directory -Path $sitePackages -Force | Out-Null
-            [string[]]$portablePackages = @("pip", "setuptools", "wheel")
-            if (-not $pysideReady) {
-                $portablePackages += "PySide6==6.11.1"
-            }
-            if ($Engine -eq "PyInstaller") {
-                $portablePackages += "PyInstaller==6.21.0"
-            }
-            else {
-                $portablePackages += @("ordered-set", "zstandard")
-            }
-            & $buildPython $pipZipapp install --disable-pip-version-check --upgrade --target $sitePackages @portablePackages
-            if ($LASTEXITCODE -eq 0 -and $Engine -eq "PySideDeploy") {
-                & $buildPython -m pip install --disable-pip-version-check --upgrade --no-build-isolation --target $sitePackages "Nuitka==4.0"
-            }
-        }
-        else {
-            [string[]]$venvPackages = @(
-                if ($Engine -eq "PyInstaller") {
-                    "PyInstaller==6.21.0"
-                }
-                else {
-                    "Nuitka==4.0"
-                    "ordered-set"
-                    "zstandard"
-                }
-            )
-            if (-not $pysideReady) {
-                $venvPackages += "PySide6==6.11.1"
-            }
-            & $buildPython -m pip install --disable-pip-version-check @venvPackages
-        }
-        if ($LASTEXITCODE -ne 0) {
-            throw "Build dependency installation failed."
-        }
+    Write-Host "Dry run: $($tools.Message) They would go into $($tools.Folder)." -ForegroundColor Yellow
+    if ($Engine -eq "PySideDeploy") {
+        Write-Host "Dry run complete. No executable was produced." -ForegroundColor Green
+        return
     }
 }
 
 $deployScript = $null
-$activeSpec = $specPath
 if ($Engine -eq "PySideDeploy") {
-    $deployScript = (& $buildPython -c "from pathlib import Path; import PySide6; print(Path(PySide6.__file__).parent / 'scripts' / 'deploy.py')").Trim()
+    $deployScript = (& $buildPython -I -c "from pathlib import Path; import PySide6; print(Path(PySide6.__file__).parent / 'scripts' / 'deploy.py')").Trim()
     if (-not (Test-Path -LiteralPath $deployScript -PathType Leaf)) {
         throw "The official PySide6 deploy script was not found: $deployScript"
     }
 
     $compiler = Get-Command cl.exe, cl, gcc.exe, gcc, clang.exe, clang -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $compiler -and -not $AllowToolDownloads -and -not $DryRun) {
-        throw "No supported C/C++ compiler is installed. Re-run with -AllowToolDownloads to explicitly permit Nuitka to download its supported MinGW64 toolchain."
-    }
-    $buildPythonVersion = (& $buildPython -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')").Trim()
-    if (-not $compiler -and $AllowToolDownloads -and [version]$buildPythonVersion -ge [version]"3.13") {
-        throw "Nuitka cannot use its MinGW64 toolchain with Python $buildPythonVersion. Re-run with -UsePython312BuildRuntime so the compiler and Python remain project-scoped."
+    if (-not $compiler -and -not $DryRun) {
+        throw "No supported C/C++ compiler is installed. The build does not let Nuitka download one, because Nuitka does not check what it downloads. Install a compiler yourself (Visual Studio Build Tools), or use the default PyInstaller engine."
     }
 }
 
@@ -530,24 +397,22 @@ $oldBuildIdentityPath = $env:MEDIA_MANGLERS_BUILD_IDENTITY_PATH
 $env:MEDIA_MANGLERS_BUILD_IDENTITY_PATH = $buildIdentityPath
 
 try {
-    if ($Engine -eq "PySideDeploy" -and $AllowToolDownloads) {
-        Write-Host "Tool downloads explicitly allowed: Nuitka may download its supported MinGW64 compiler and dependency tools." -ForegroundColor Yellow
-        $specText = [System.IO.File]::ReadAllText($specPath)
-        $specText = [regex]::Replace(
-            $specText,
-            '(?m)^extra_args = (.+)$',
-            'extra_args = $1 --mingw64 --assume-yes-for-downloads'
-        )
-        [System.IO.File]::WriteAllText($buildSpecPath, $specText, [System.Text.UTF8Encoding]::new($false))
-        $activeSpec = $buildSpecPath
-    }
-
     # Checked again here: the steps above take minutes, and the app may have been opened meanwhile.
     Assert-NothingRunningFrom -Root $targetRoot
     Remove-VerifiedPath -Path $officialOutput -Root $distRoot
     Remove-VerifiedPath -Path $targetRoot -Root $distRoot
-    $oldPythonPath = $env:PYTHONPATH
-    $env:PYTHONPATH = (Join-Path $repoRoot "src") + $(if ($oldPythonPath) { ";$oldPythonPath" } else { "" })
+    # The packager sees the checked tools and nothing else: none of this PC's own Python, pip or Nuitka settings. pip
+    # and Nuitka may be started by pyside6-deploy; pip gets no network, and Nuitka an empty download folder and no
+    # way to ask whether it may fill it.
+    $toolVariables = { @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(PYTHON|PIP_|NUITKA)' -or $_.Name -eq "GITHUB_ACTIONS" }) }
+    $oldVariables = @(& $toolVariables | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Value = $_.Value } })
+    $oldVariables | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
+    $nuitkaCache = Join-Path $BuildRoot "nuitka-cache"
+    Remove-VerifiedPath -Path $nuitkaCache -Root $BuildRoot
+    $env:PYTHONPATH = Join-Path $repoRoot "src"
+    $env:PIP_NO_INDEX = "1"
+    $env:PIP_CONFIG_FILE = "nul"
+    $env:NUITKA_CACHE_DIR = $nuitkaCache
     Push-Location $repoRoot
     try {
         $buildHostProcess = Get-Process -Id $PID
@@ -575,14 +440,14 @@ try {
                 }
             }
             else {
-                $deployArguments = @("-c", $activeSpec, "--mode", "standalone", "--name", "VideoManglerWorkbench", "-f")
+                $deployArguments = @("-c", $specPath, "--mode", "standalone", "--name", "VideoManglerWorkbench", "-f")
                 if ($DryRun) {
                     $deployArguments += "--dry-run"
                 }
                 $deployScriptsRoot = Split-Path -Path $deployScript -Parent
                 $deployBootstrap = "import runpy, sys; sys.path.insert(0, r'$deployScriptsRoot'); sys.argv=[r'$deployScript'] + sys.argv[1:]; runpy.run_path(r'$deployScript', run_name='__main__')"
                 Write-Host "Running the explicitly enabled PySide6/Nuitka deployment path..." -ForegroundColor Cyan
-                & $buildPython -c $deployBootstrap @deployArguments
+                $null | & $buildPython -c $deployBootstrap @deployArguments
                 if ($LASTEXITCODE -ne 0) {
                     throw "pyside6-deploy exited with code $LASTEXITCODE."
                 }
@@ -594,7 +459,8 @@ try {
     }
     finally {
         Pop-Location
-        $env:PYTHONPATH = $oldPythonPath
+        & $toolVariables | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
+        $oldVariables | ForEach-Object { Set-Item -LiteralPath "Env:$($_.Name)" -Value $_.Value }
     }
 
     if ($DryRun) {
@@ -754,7 +620,4 @@ try {
 }
 finally {
     $env:MEDIA_MANGLERS_BUILD_IDENTITY_PATH = $oldBuildIdentityPath
-    if (Test-Path -LiteralPath $buildSpecPath) {
-        Remove-Item -LiteralPath $buildSpecPath -Force
-    }
 }

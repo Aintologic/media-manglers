@@ -133,6 +133,9 @@ try {
         if ($identity.full_git_commit -ne $commit -or [bool]$identity.dirty -ne $dirty) {
             throw "dist\VideoManglerWorkbench was built from $($identity.full_git_commit) (dirty: $($identity.dirty)), not from $commit ($state). Build it again."
         }
+        # The steps below run the build's Python, and no build has just checked it.
+        $tools = & (Join-Path $PSScriptRoot "Build-CheckedTools.ps1")
+        if (-not $tools.Ready) { throw $tools.Message }
         Write-Host "  reusing dist\VideoManglerWorkbench, built from this commit ($state)"
     } else {
         & (Join-Path $repoRoot "tools\gui\Build-VideoManglerWorkbench.ps1") -Engine PyInstaller -UsePython312BuildRuntime -SmokeTest -ValidationLabel $ValidationLabel

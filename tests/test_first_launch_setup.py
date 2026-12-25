@@ -559,7 +559,8 @@ class DownloaderTests(unittest.TestCase):
     def test_no_code_turns_certificate_checks_off_or_downloads_another_way(self) -> None:
         forbidden = re.compile(r"CERT_NONE|_create_unverified_context|check_hostname\s*=\s*False|verify\s*=\s*False|"
                                r"PYTHONHTTPSVERIFY|curl\.exe|SkipCertificateCheck|ServerCertificateValidationCallback")
-        places = [*(REPO_ROOT / "src").rglob("*.py"), *(REPO_ROOT / "tools" / "installer").rglob("*.p*")]
+        places = [*(REPO_ROOT / "src").rglob("*.py"),
+                  *(path for path in (REPO_ROOT / "tools" / "installer").rglob("*.p*") if path.suffix != ".pyc")]
         found = [f"{path.relative_to(REPO_ROOT)}:{number}" for path in places
                  for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
                  if forbidden.search(line)]
