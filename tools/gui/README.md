@@ -13,8 +13,9 @@ You need, once:
   executable's high-DPI manifest: `winget install --id Microsoft.WindowsSDK.10.0.26100 -e`.
 - FFmpeg (includes FFprobe), which many tests use, on `PATH`: `winget install --id Gyan.FFmpeg -e`.
   Open a new PowerShell window after installing it.
-- An internet connection for the first build, which downloads Python.org's checksum-verified
-  embeddable Python 3.12.10 and the pinned PySide6 and PyInstaller packages from PyPI.
+- An internet connection for the first build, which downloads Python 3.12.10 from Python.org, pip, and
+  the PySide6 and PyInstaller packages from PyPI. Each file is checked against the approved list
+  before it is used.
 - A short folder path for the clone. Some tests create files more than 200 characters deep inside
   the repository, and Windows refuses paths longer than 260 characters unless long-path support is
   turned on. A clone at a path of 35 characters or fewer, such as `C:\src\media-manglers`, passes
@@ -40,10 +41,11 @@ You need, once:
    `dist\VideoManglerWorkbench\VideoManglerWorkbench.exe`; the whole `dist\VideoManglerWorkbench`
    folder is what a release zips.
 
-3. Add the two test-only packages to the same build-only Python:
+3. Add the test-only packages to the same build-only Python, checked the same way (this also works
+   without step 2, when you only want to run the tests):
 
    ```powershell
-   AREA51\TEMP\workbench-build\python-3.12.10-embed-amd64\python.exe -m pip install --disable-pip-version-check pytest==9.1.1 numpy==2.5.3
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools\installer\Build-CheckedTools.ps1 -TestTools -Install -AllowToolDownloads
    ```
 
 4. Run the whole test suite, spread over up to six processes. It prints one `PASSED` or `FAILED`
@@ -76,7 +78,34 @@ Qt for Python's official `pyside6-deploy` configuration remains checked in as a 
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\gui\Build-VideoManglerWorkbench.ps1 -Engine PyInstaller -InstallBuildDependencies -AllowToolDownloads -UsePython312BuildRuntime -SmokeTest
 ```
 
-`-InstallBuildDependencies` installs the declared PySide6 and PyInstaller versions only into the project-scoped build environment under the repository's local-only `AREA51\TEMP\workbench-build` folder (override with `-BuildRoot`). `-UsePython312BuildRuntime` uses Python.org's checksum-verified embeddable Python 3.12.10. `-AllowToolDownloads` explicitly permits that build-only Python and the declared PyPI packages. The default path does not download a compiler, does not compile a bootloader, and does not change the machine's registered Python installation.
+`-InstallBuildDependencies` installs the declared PySide6 and PyInstaller versions only into the project-scoped build environment under the repository's local-only `AREA51\TEMP\workbench-build` folder (override with `-BuildRoot`). `-UsePython312BuildRuntime` uses Python.org's embeddable Python 3.12.10; without it the build makes a virtual environment on the full Python 3.12.10 from Python.org, which it fetches itself, so a Python installed on the PC is never used. `-AllowToolDownloads` explicitly permits downloading the files on the approved list. The build does not download a compiler, does not compile a bootloader, and does not change the machine's registered Python installation.
+
+### Every build tool is checked before it is used
+
+`tools\installer\build-tools.lock.json` is the approved list: the exact version, official source and SHA-256 of pip, the full Python and every package, dependencies included. The embeddable Python is in `tools\installer\components.lock.json`, because the app ships it too. `tools\installer\Build-CheckedTools.ps1` runs at the start of every build:
+
+- a downloaded file is checked before it is run, unpacked or installed. One that does not match is deleted;
+- pip installs offline, from the checked files only, and stops if a package needs one that is not on the list;
+- what an earlier build left is checked file by file: Python, its path file and every package. Bytecode (`__pycache__`) is removed, never trusted;
+- anything changed, missing or not on the list stops the build with `BUILD STOPPED:` and the file's name, before any of it has run.
+
+To set the tools up afresh after such a stop:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\installer\Build-CheckedTools.ps1 -Clean -Install -AllowToolDownloads
+```
+
+Some things are used as they are installed on the PC and are not checked here: Windows and PowerShell, Git, the Windows SDK's `mt.exe`, and a C/C++ compiler for the `PySideDeploy` engine, which stops if there is none.
+
+## Changing a build tool's version
+
+A version changes only by an edit to the approved list, reviewed like any other change. No build changes it.
+
+1. Take the new version's file name, address, size and SHA-256 from the publisher's own record: `https://pypi.org/pypi/<name>/<version>/json` for a package, Python.org's release page for Python, and the `pypa/get-pip` repository for pip. Read the release notes and check that the version has no known vulnerability and that its licence still fits.
+2. Download the file yourself and confirm that its SHA-256 is the published one (`Get-FileHash <file>`).
+3. Edit that entry in `tools\installer\build-tools.lock.json`. Setuptools and truststore are also in `components.lock.json`, and the two lists must agree; the embeddable Python is only there, and the full Python must be the same version. If the new version needs another package, add an entry for it too. Nuitka is published only as source, so its entry also has the SHA-256 of the package built from it.
+4. Set the tools up afresh with the command above, once for each route and engine (`-Route Python312` or `Venv`, `-Engine PyInstaller` or `PySideDeploy`) and once with `-TestTools`. A package missing from the list stops it by name.
+5. Run the whole test suite, and give the publisher's record and the results in the pull request. If PySide6 or PyInstaller changed, `THIRD_PARTY_NOTICES.txt` changes with it.
 
 The required output is:
 
@@ -97,7 +126,7 @@ The checked-in Per-Monitor V2 manifest is embedded by PyInstaller while it assem
 
 Before smoke launch, the wrapper also checks every bundled PySide6 and shiboken6 DLL/PYD against the SHA-256 of its build-runtime source. It retries any mismatched PyInstaller copy once and fails the build if parity is not restored. This prevents a damaged Qt import table from reaching an operator package.
 
-Use `-DryRun` to inspect the selected deployment command without building. Use `-SmokeTest` to launch the packaged executable offscreen, once, from fresh settings, and require a clean exit within 30 seconds; a launch still running then is recorded (what was running, the app's log, where each thread was waiting) and fails the build (159). `-Clean` removes both the prior output and project-scoped build runtime; omit it for normal repeat builds.
+Use `-DryRun` to inspect the selected deployment command without building. Use `-SmokeTest` to launch the packaged executable offscreen, once, from fresh settings, and require a clean exit within 30 seconds; a launch still running then is recorded (what was running, the app's log, where each thread was waiting) and fails the build (159). `-Clean` removes both the prior output and project-scoped build runtime (downloaded files stay, and are checked again); omit it for normal repeat builds.
 
 ## Building the two editions: the portable ZIP and the installer
 

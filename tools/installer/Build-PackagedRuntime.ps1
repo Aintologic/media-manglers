@@ -48,37 +48,8 @@ function Assert-Within {
     }
 }
 
-function Get-Sha256 {
-    param([Parameter(Mandatory)] [string]$Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-}
-
-function Get-PinnedComponent {
-    # The component's file in the cache: downloaded once, over Windows' own checked connection, into a .partial
-    # file, checked against its pinned size and SHA-256, and only then given its name.
-    param([Parameter(Mandatory)] $Part, [Parameter(Mandatory)] [string]$Key)
-    $folder = Join-Path $CacheRoot $Key
-    New-Item -ItemType Directory -Path $folder -Force | Out-Null
-    $final = Join-Path $folder $Part.file
-    if ((Test-Path -LiteralPath $final -PathType Leaf) -and (Get-Sha256 $final) -eq $Part.sha256) {
-        return $final
-    }
-    $partial = "$final.partial"
-    foreach ($leftover in @($partial, $final)) {
-        if (Test-Path -LiteralPath $leftover) { Remove-Item -LiteralPath $leftover -Force }
-    }
-    Write-Host "Downloading the pinned $($Part.name) ($($Part.file))" -ForegroundColor Cyan
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -UseBasicParsing -Uri $Part.url -OutFile $partial -Headers @{ "User-Agent" = "MediaManglers-build" }
-    $size = (Get-Item -LiteralPath $partial).Length
-    $found = Get-Sha256 $partial
-    if ($size -ne [int64]$Part.size -or $found -ne $Part.sha256) {
-        Remove-Item -LiteralPath $partial -Force
-        throw "$($Part.file) did not match its pin (size $size, SHA-256 $found). Nothing was used."
-    }
-    Move-Item -LiteralPath $partial -Destination $final
-    return $final
-}
+# Get-Sha256, Get-PinnedComponent (which uses $CacheRoot) and Invoke-FileStep.
+. (Join-Path $PSScriptRoot "PinnedFiles.ps1")
 
 function Get-PinnedRuntimeDll {
     # A Microsoft C++ runtime file: from the cache, or else from this PC's System32, accepted only when its SHA-256
@@ -157,13 +128,10 @@ if ($LASTEXITCODE -ne 0) { throw "Could not compile our own Python's site-packag
 
 # runtime\ffmpeg ------------------------------------------------------------------------------------------------
 Write-Host "Assembling Media Manglers' own FFmpeg (runtime\ffmpeg)..." -ForegroundColor Cyan
-# Unpacked once per pinned file (by its checksum, so a different pin never reuses another file's programs).
-$unzipped = Join-Path $CacheRoot ("ffmpeg-unzip\" + $parts.ffmpeg.sha256.Substring(0, 16))
-if (-not (Test-Path -LiteralPath $unzipped)) {
-    if (Test-Path -LiteralPath "$unzipped.partial") { Remove-Item -LiteralPath "$unzipped.partial" -Recurse -Force }
-    Expand-Archive -LiteralPath $ffmpegZip -DestinationPath "$unzipped.partial"
-    Move-Item -LiteralPath "$unzipped.partial" -Destination $unzipped
-}
+# Unpacked afresh from the checked file every time: what an earlier build unpacked is not used again.
+$unzipped = Join-Path $CacheRoot "ffmpeg-unzip"
+if (Test-Path -LiteralPath $unzipped) { Invoke-FileStep -Path $unzipped -Step { [System.IO.Directory]::Delete($unzipped, $true) } }
+Expand-Archive -LiteralPath $ffmpegZip -DestinationPath $unzipped
 $upstream = @(Get-ChildItem -LiteralPath $unzipped -Directory | Select-Object -First 1)[0]
 $bin = Join-Path $ffmpegRoot "bin"
 New-Item -ItemType Directory -Path $bin -Force | Out-Null

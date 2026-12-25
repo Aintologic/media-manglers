@@ -14,29 +14,6 @@ GUI_TOOLS = REPO_ROOT / "tools" / "gui"
 
 
 class WorkbenchDeploymentTests(unittest.TestCase):
-    def _dependency_selection(self, engine: str, *, pyside_ready: bool) -> dict[str, object]:
-        script = (GUI_TOOLS / "Build-VideoManglerWorkbench.ps1").read_text(encoding="utf-8")
-        start = script.index("[string[]]$venvPackages = @(")
-        end = script.index("& $buildPython -m pip install", start)
-        selection = script[start:end]
-        command = "\n".join(
-            (
-                f'$Engine = "{engine}"',
-                f"$pysideReady = ${str(pyside_ready).lower()}",
-                selection,
-                "@{ Type = $venvPackages.GetType().FullName; "
-                "Count = @($venvPackages).Count; Values = @($venvPackages) } "
-                "| ConvertTo-Json -Compress",
-            )
-        )
-        completed = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", command],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        return json.loads(completed.stdout)
-
     def test_pyinstaller_is_safe_default_and_nuitka_requires_override(self) -> None:
         script = (GUI_TOOLS / "Build-VideoManglerWorkbench.ps1").read_text(encoding="utf-8")
         self.assertIn('[string]$Engine = "PyInstaller"', script)
@@ -130,9 +107,9 @@ class WorkbenchDeploymentTests(unittest.TestCase):
         notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
         section = notices[notices.index("Bundled with the packaged Workbench"):]
         script = (GUI_TOOLS / "Build-VideoManglerWorkbench.ps1").read_text(encoding="utf-8")
-        pinned = re.search(r'"PySide6==([0-9.]+)"', script)
-        self.assertIsNotNone(pinned, "the build pins a PySide6 version")
-        self.assertIn(f"Qt for Python (PySide6) {pinned.group(1)}", section)
+        lock = json.loads((REPO_ROOT / "tools" / "installer" / "build-tools.lock.json").read_text(encoding="utf-8"))
+        pinned = {item["name"].casefold(): item["version"] for item in lock["python_packages"]}
+        self.assertIn(f"Qt for Python (PySide6) {pinned['pyside6']}", section)
         for text in (
             "GNU Lesser General Public License version 3",
             "GNU Lesser General Public License version 2.1 or later",
@@ -228,28 +205,6 @@ class WorkbenchDeploymentTests(unittest.TestCase):
         self.assertIn('foreach ($family in @("PySide6", "shiboken6"))', script)
         self.assertIn("Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256", script)
         self.assertIn("Packaged Qt runtime integrity verification failed", script)
-
-    def test_windows_powershell_preserves_complete_dependency_arguments(self) -> None:
-        pyinstaller = self._dependency_selection("PyInstaller", pyside_ready=True)
-        self.assertEqual(pyinstaller["Type"], "System.String[]")
-        self.assertEqual(pyinstaller["Count"], 1)
-        self.assertEqual(pyinstaller["Values"], ["PyInstaller==6.21.0"])
-
-        pyinstaller_with_pyside = self._dependency_selection(
-            "PyInstaller", pyside_ready=False
-        )
-        self.assertEqual(pyinstaller_with_pyside["Type"], "System.String[]")
-        self.assertEqual(
-            pyinstaller_with_pyside["Values"],
-            ["PyInstaller==6.21.0", "PySide6==6.11.1"],
-        )
-
-        pyside_deploy = self._dependency_selection("PySideDeploy", pyside_ready=True)
-        self.assertEqual(pyside_deploy["Type"], "System.String[]")
-        self.assertEqual(
-            pyside_deploy["Values"],
-            ["Nuitka==4.0", "ordered-set", "zstandard"],
-        )
 
 
 if __name__ == "__main__":

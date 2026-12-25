@@ -44,30 +44,37 @@ def _fresh(folder: Path) -> Path:
     return folder
 
 
-def whisper_wheel(sdist: Path, setuptools_wheel: Path, work: Path) -> Path:
-    """The openai-whisper wheel, built from ``sdist`` by ``setuptools_wheel``'s build backend, in a Python of its
-    own that sees only that setuptools."""
+def wheel_from_source(sdist: Path, tools: list[Path], work: Path, epoch: str) -> Path:
+    """The wheel of the Python source package ``sdist``, built by setuptools' own build backend in a Python of its
+    own that sees only ``tools`` (checked wheels, setuptools among them). The same files give the same wheel."""
 
-    work, sdist, setuptools_wheel = Path(work).resolve(), Path(sdist).resolve(), Path(setuptools_wheel).resolve()
-    source = _fresh(work / "whisper-src")
+    work, sdist = Path(work).resolve(), Path(sdist).resolve()
+    source = _fresh(work / "src")
     with tarfile.open(sdist) as archive:
         archive.extractall(source, filter="data")
     roots = [item for item in source.iterdir() if item.is_dir()]
     if len(roots) != 1 or not (roots[0] / "setup.py").is_file() and not (roots[0] / "pyproject.toml").is_file():
-        raise SystemExit(f"The Whisper source {sdist.name} does not have the expected layout.")
-    library = _fresh(work / "setuptools-lib")
-    unpack_wheel(setuptools_wheel, library, ())
-    out = _fresh(work / "whisper-wheel")
+        raise SystemExit(f"The source {sdist.name} does not have the expected layout.")
+    library = _fresh(work / "build-lib")
+    for wheel in tools:
+        unpack_wheel(Path(wheel).resolve(), library, ())
+    out = _fresh(work / "wheel")
     code = ("import os, sys; sys.path.insert(0, sys.argv[1]); os.chdir(sys.argv[2]); "
             "import setuptools.build_meta as backend; print(backend.build_wheel(sys.argv[3]))")
     env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
-    env["SOURCE_DATE_EPOCH"] = WHEEL_DATE_EPOCH
+    env["SOURCE_DATE_EPOCH"] = epoch
     subprocess.run([sys.executable, "-I", "-c", code, str(library), str(roots[0]), str(out)], check=True, env=env,
                    cwd=str(roots[0]), stdout=subprocess.DEVNULL)
-    wheels = list(out.glob("openai_whisper-*.whl"))
+    wheels = list(out.glob("*.whl"))
     if len(wheels) != 1:
-        raise SystemExit("The Whisper wheel was not built.")
+        raise SystemExit(f"The wheel of {sdist.name} was not built.")
     return wheels[0]
+
+
+def whisper_wheel(sdist: Path, setuptools_wheel: Path, work: Path) -> Path:
+    """The openai-whisper wheel, built from ``sdist`` with ``setuptools_wheel`` alone."""
+
+    return wheel_from_source(sdist, [setuptools_wheel], work, WHEEL_DATE_EPOCH)
 
 
 def stdlib_leave_out(zip_path: Path, members: list[str]) -> list[str]:

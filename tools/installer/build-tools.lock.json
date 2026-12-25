@@ -1,5 +1,6 @@
 {
-  "purpose": "Tools the release build runs on the build PC (never shipped as such), pinned by SHA-256. Build-MediaManglersRelease.ps1 refuses to compile unless every pinned file matches.",
+  "purpose": "Tools the build and the release build run on the build PC (never shipped as such), pinned by SHA-256. Nothing here is run, unpacked or installed unless it matches; a file that is not listed stops the build. Build-CheckedTools.ps1 checks Python, pip and python_packages; Build-MediaManglersRelease.ps1 checks Inno Setup. The Python embeddable package is in components.lock.json, because the app ships it too.",
+  "how_to_change": "Only by a reviewed edit to this file: see 'Changing a build tool's version' in tools/gui/README.md.",
   "tools": {
     "inno_setup": {
       "name": "Inno Setup 7.1.1 (64-bit edition), used in its own portable mode",
@@ -24,6 +25,325 @@
       },
       "licence": "Inno Setup License (permissive; keep its copyright notices)",
       "source": "https://github.com/jrsoftware/issrc/tree/is-7_1_1"
+    },
+    "python_full": {
+      "name": "Python 3.12.10, full 64-bit package (the virtual-environment route stands on it)",
+      "version": "3.12.10",
+      "file": "python-3.12.10-amd64.zip",
+      "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.zip",
+      "sha256": "8649692de846c56a7189d6dae5c322ab20deb1b5908b6f39426b62a36f39415d",
+      "size": 32399361,
+      "licence": "PSF-2.0 (with the licences of the software it incorporates)",
+      "published_record": "https://www.python.org/ftp/python/index-windows.json"
+    },
+    "pip": {
+      "name": "pip, as one runnable file (installs the packages below, offline)",
+      "version": "26.3.1",
+      "file": "pip-26.3.1.pyz",
+      "url": "https://bootstrap.pypa.io/pip/zipapp/pip-26.3.1.pyz",
+      "sha256": "a1e3e6878955272f7daf728958b7a7f63b0439e5e1197c42aa5c1f0424eacf29",
+      "size": 1891848,
+      "licence": "MIT",
+      "published_record": "https://github.com/pypa/get-pip/blob/3897b07008457fda1295d51757966f9190d612b1/public/zipapp/pip-26.3.1.pyz"
     }
-  }
+  },
+  "python_packages_about": "Every package either route may hold, dependencies included, for Python 3.12 on 64-bit Windows. used_by: PyInstaller (the normal build), PySideDeploy (the diagnostic Nuitka build), tests (the test suite). The SHA-256 is the one PyPI publishes for the file.",
+  "python_packages": [
+    {
+      "name": "pip",
+      "version": "26.3.1",
+      "file": "pip-26.3.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/pip-26.3.1-py3-none-any.whl",
+      "sha256": "5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb",
+      "size": 1951159,
+      "licence": "MIT",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "setuptools",
+      "version": "84.2.1",
+      "file": "setuptools-84.2.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+      "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+      "size": 876263,
+      "licence": "MIT",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "wheel",
+      "version": "0.48.0",
+      "file": "wheel-0.48.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/2e/29/69cfbb602cd91690c55d38ba9fe53e6a7e76a6fa647bf38f19c138d25449/wheel-0.48.0-py3-none-any.whl",
+      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab",
+      "size": 33320,
+      "licence": "MIT",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "packaging",
+      "version": "26.4",
+      "file": "packaging-26.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+      "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+      "size": 140049,
+      "licence": "Apache-2.0 OR BSD-2-Clause",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy",
+        "tests"
+      ]
+    },
+    {
+      "name": "pyside6",
+      "version": "6.11.1",
+      "file": "pyside6-6.11.1-cp310-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/57/f2/d9d8ce1373dabb37e5919f63cd18446556079631d3f2eea3ada03c29f6b8/pyside6-6.11.1-cp310-abi3-win_amd64.whl",
+      "sha256": "0968877ab1fb4ef3587a284da6fe05e8647ada56a6a3750b6395188e01f4aba6",
+      "size": 578377,
+      "licence": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "pyside6-essentials",
+      "version": "6.11.1",
+      "file": "pyside6_essentials-6.11.1-cp310-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/64/0e/b663ecc96ca57b5c91b83b6615d6b174380b0faf30338125c26e053d6aa7/pyside6_essentials-6.11.1-cp310-abi3-win_amd64.whl",
+      "sha256": "63311bd48e32c584599ab04b9ef7c324082374cd2c9fa533f978fb893bb47e40",
+      "size": 77549267,
+      "licence": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "pyside6-addons",
+      "version": "6.11.1",
+      "file": "pyside6_addons-6.11.1-cp310-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/9a/bd/8adc4d350b3b363f3dfc8fccdcf5bfed25f7e36c2fff30c64e106f4f1572/pyside6_addons-6.11.1-cp310-abi3-win_amd64.whl",
+      "sha256": "0d13c4dfd671b050a48e4f8d8ddc724b7248f9c0437e7fc47fdf316278572923",
+      "size": 168816308,
+      "licence": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "shiboken6",
+      "version": "6.11.1",
+      "file": "shiboken6-6.11.1-cp310-abi3-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/52/b5/3f6fb2ee65b534193fb4ef713dd619dc31dadff5d12c16979a7699ad58be/shiboken6-6.11.1-cp310-abi3-win_amd64.whl",
+      "sha256": "c2c6863aa80ec18c0f82cea3417837b279cdc60024ac17123461dc9042577df7",
+      "size": 1223647,
+      "licence": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "used_by": [
+        "PyInstaller",
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "pyinstaller",
+      "version": "6.21.0",
+      "file": "pyinstaller-6.21.0-py3-none-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/c1/fa/ca1d7e5257dd8566a9dfc0dfb02f8a8075eeb53d4b2d3c579f1276759042/pyinstaller-6.21.0-py3-none-win_amd64.whl",
+      "sha256": "7fae06c494ce0ebfe6bd3055c0e409def884f63af2e3705d06bd431ad9237fc7",
+      "size": 1397487,
+      "licence": "GPL-2.0-or-later with PyInstaller's bootloader exception",
+      "used_by": [
+        "PyInstaller"
+      ]
+    },
+    {
+      "name": "pyinstaller-hooks-contrib",
+      "version": "2026.11",
+      "file": "pyinstaller_hooks_contrib-2026.11-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/7d/4b/999373355238e75063445b3ac917c03047a4e9ced0e9d470180553a0c250/pyinstaller_hooks_contrib-2026.11-py3-none-any.whl",
+      "sha256": "20709535dc4e30d19b1767097ce622f40e12c3112b88d084a1289d01f1183f1b",
+      "size": 469359,
+      "licence": "GPL-2.0-or-later AND Apache-2.0",
+      "used_by": [
+        "PyInstaller"
+      ]
+    },
+    {
+      "name": "altgraph",
+      "version": "0.17.5",
+      "file": "altgraph-0.17.5-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a9/ba/000a1996d4308bc65120167c21241a3b205464a2e0b58deda26ae8ac21d1/altgraph-0.17.5-py2.py3-none-any.whl",
+      "sha256": "f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597",
+      "size": 21228,
+      "licence": "MIT",
+      "used_by": [
+        "PyInstaller"
+      ]
+    },
+    {
+      "name": "pefile",
+      "version": "2024.8.26",
+      "file": "pefile-2024.8.26-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/54/16/12b82f791c7f50ddec566873d5bdd245baa1491bac11d15ffb98aecc8f8b/pefile-2024.8.26-py3-none-any.whl",
+      "sha256": "76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f",
+      "size": 74766,
+      "licence": "MIT",
+      "used_by": [
+        "PyInstaller"
+      ]
+    },
+    {
+      "name": "pywin32-ctypes",
+      "version": "0.2.3",
+      "file": "pywin32_ctypes-0.2.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/de/3d/8161f7711c017e01ac9f008dfddd9410dff3674334c233bde66e7ba65bbf/pywin32_ctypes-0.2.3-py3-none-any.whl",
+      "sha256": "8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8",
+      "size": 30756,
+      "licence": "BSD-3-Clause",
+      "used_by": [
+        "PyInstaller"
+      ]
+    },
+    {
+      "name": "Nuitka",
+      "version": "4.0",
+      "file": "nuitka-4.0.tar.gz",
+      "url": "https://files.pythonhosted.org/packages/e5/d6/477dc84457fc07885f5fd020da4920e8a2787b2c04563ad444ac98f7d3eb/nuitka-4.0.tar.gz",
+      "sha256": "0f404f292c3c2cc808d186d05a6d06a4b0aeca93f299cdfd5e33ddbcd19ab560",
+      "size": 4410008,
+      "licence": "AGPL-3.0-or-later",
+      "used_by": [
+        "PySideDeploy"
+      ],
+      "built_wheel": {
+        "file": "nuitka-4.0-cp312-cp312-win_amd64.whl",
+        "sha256": "44ae5f5bfc821067e2a655df195daec180a85b7a89fb28f90843db7f1c254160",
+        "built_with": [
+          "setuptools",
+          "wheel",
+          "packaging"
+        ],
+        "source_date_epoch": "1770324759",
+        "why": "Nuitka is published only as source. The build makes this package from the checked source with the approved Python, setuptools and wheel; the result is the same every time and is checked too."
+      }
+    },
+    {
+      "name": "ordered-set",
+      "version": "4.1.0",
+      "file": "ordered_set-4.1.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/33/55/af02708f230eb77084a299d7b08175cff006dea4f2721074b92cdb0296c0/ordered_set-4.1.0-py3-none-any.whl",
+      "sha256": "046e1132c71fcf3330438a539928932caf51ddbc582496833e23de611de14562",
+      "size": 7634,
+      "licence": "MIT",
+      "used_by": [
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "zstandard",
+      "version": "0.26.0",
+      "file": "zstandard-0.26.0-cp312-cp312-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/64/ad/2984cd6fcb24fedfe84e6180c775b4021d4dc3fec2b046aeb648211ee09d/zstandard-0.26.0-cp312-cp312-win_amd64.whl",
+      "sha256": "9e8bab3f46895deceff6f1476d06023c691ba4915d3b40f593a93af30621212a",
+      "size": 541778,
+      "licence": "BSD-3-Clause",
+      "used_by": [
+        "PySideDeploy"
+      ]
+    },
+    {
+      "name": "pytest",
+      "version": "9.1.1",
+      "file": "pytest-9.1.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/24/25/1de2678b631f5a49215c6c96fff41ba892b0a34df68d6d80292b1b48aa7f/pytest-9.1.1-py3-none-any.whl",
+      "sha256": "37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c",
+      "size": 386536,
+      "licence": "MIT",
+      "used_by": [
+        "tests"
+      ]
+    },
+    {
+      "name": "numpy",
+      "version": "2.5.3",
+      "file": "numpy-2.5.3-cp312-cp312-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/3c/a1/accf6d4f0c80c5d9ba9735d6b1550e444180599f34dec69ca01360f717ad/numpy-2.5.3-cp312-cp312-win_amd64.whl",
+      "sha256": "0a59a421a32580a009e8a1751345bf829631b990dc1794b80514ab722b435def",
+      "size": 12567828,
+      "licence": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+      "used_by": [
+        "tests"
+      ]
+    },
+    {
+      "name": "iniconfig",
+      "version": "2.3.1",
+      "file": "iniconfig-2.3.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl",
+      "sha256": "9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7",
+      "size": 7552,
+      "licence": "MIT",
+      "used_by": [
+        "tests"
+      ]
+    },
+    {
+      "name": "pluggy",
+      "version": "1.7.0",
+      "file": "pluggy-1.7.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/40/9e/2b38731e0fc536806f16490e1a12d7f0dc2a1235aa8cc07bcc75416a7daa/pluggy-1.7.0-py3-none-any.whl",
+      "sha256": "7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec",
+      "size": 27082,
+      "licence": "MIT",
+      "used_by": [
+        "tests"
+      ]
+    },
+    {
+      "name": "pygments",
+      "version": "2.21.0",
+      "file": "pygments-2.21.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl",
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
+      "size": 1250147,
+      "licence": "BSD-2-Clause",
+      "used_by": [
+        "tests"
+      ]
+    },
+    {
+      "name": "colorama",
+      "version": "0.4.6",
+      "file": "colorama-0.4.6-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
+      "sha256": "4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6",
+      "size": 25335,
+      "licence": "BSD-3-Clause",
+      "used_by": [
+        "tests"
+      ]
+    },
+    {
+      "name": "truststore",
+      "version": "0.10.5",
+      "file": "truststore-0.10.5-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl",
+      "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
+      "size": 19017,
+      "licence": "MIT",
+      "used_by": [
+        "tests"
+      ]
+    }
+  ]
 }
